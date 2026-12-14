@@ -217,7 +217,23 @@
     "themeDescription": "Seleccione el tema de la interfaz",
     "lightMode": "Claro",
     "darkMode": "Oscuro",
-    "systemMode": "Sistema"
+    "systemMode": "Sistema",
+    "background": {
+      "title": "Fondo de Eco",
+      "off": "Desactivado",
+      "static": "Estático",
+      "animated": "Animado",
+      "interactive": "Interactivo",
+      "intensity": "Intensidad",
+      "hints": {
+        "off": "Solo se muestra el color de fondo del tema.",
+        "static": "Las conexiones permanecen fijas.",
+        "animated": "La luz recorre las conexiones suavemente.",
+        "interactive": "La red responde al cursor y al desplazarte por la página.",
+        "reduced": "Fondo fijo porque tu dispositivo reduce el movimiento.",
+        "forced": "El fondo se oculta mientras el sistema controla los colores."
+      }
+    }
   },
   "analytics": {
     "title": "Análisis",

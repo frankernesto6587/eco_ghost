@@ -3,7 +3,6 @@
   display: grid;
   grid-template-columns: 1.15fr 1fr;
   min-height: 100vh;
-  background: var(--eco-bg);
   font-family: 'Manrope', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   color: var(--eco-fg);
@@ -12,7 +11,6 @@
 /* ═══════ LEFT — STORY ═══════ */
 .story {
   position: relative;
-  background: var(--eco-bg);
   color: var(--eco-fg);
   padding: 44px 56px;
   display: flex;
@@ -265,7 +263,7 @@
   display: flex;
   flex-direction: column;
   padding: 40px 48px;
-  background: var(--eco-bg);
+  background: color-mix(in srgb, var(--eco-bg) 87%, transparent);
 }
 
 .formWrap {

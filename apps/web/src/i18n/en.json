@@ -217,7 +217,23 @@
     "themeDescription": "Select the interface theme",
     "lightMode": "Light",
     "darkMode": "Dark",
-    "systemMode": "System"
+    "systemMode": "System",
+    "background": {
+      "title": "Eco background",
+      "off": "Off",
+      "static": "Static",
+      "animated": "Animated",
+      "interactive": "Interactive",
+      "intensity": "Intensity",
+      "hints": {
+        "off": "Only the theme’s background color is shown.",
+        "static": "Connections stay still.",
+        "animated": "Light flows gently along the connections.",
+        "interactive": "The network responds to your pointer and scrolling.",
+        "reduced": "The background stays still because your device reduces motion.",
+        "forced": "The background is hidden while system colors are forced."
+      }
+    }
   },
   "analytics": {
     "title": "Analytics",

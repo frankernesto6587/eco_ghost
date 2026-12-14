@@ -1,0 +1,92 @@
+.stage {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  user-select: none;
+  contain: strict;
+  background: var(--eco-bg);
+}
+
+.art, .art canvas, .veil, .fallback {
+  position: absolute;
+  inset: 0;
+}
+
+.art {
+  --bloom: color-mix(in srgb, var(--eco-accent) 13%, transparent);
+  background:
+    radial-gradient(ellipse 38% 21% at 54% 5%, var(--bloom), transparent),
+    radial-gradient(ellipse 19% 40% at 100% 63%, var(--eco-accent-weak), transparent);
+}
+
+.art canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* La superficie de contraste se limita a la cabecera para aligerar la composición. */
+.art::after {
+  content: '';
+  position: absolute;
+  width: 512px;
+  height: 196px;
+  left: max(350px, 50% - 465px);
+  top: 66px;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(ellipse closest-side, var(--eco-bg) 48%, transparent);
+}
+
+@media (min-width: 768px) {
+  .stage[data-compact="true"] .art::after { left: max(210px, 50% - 540px); }
+}
+
+@media (max-width: 767px) {
+  .art::after {
+    width: 410px;
+    height: 148px;
+    left: 120px;
+    top: 102px;
+  }
+}
+
+/* El panel oculta la fecha cuando quedan 550 px de contenido o menos. */
+@media (max-width: 594px) {
+  .stage[data-panel="true"] .art::after {
+    width: 144px;
+    height: 100px;
+    left: 42px;
+    top: 96px;
+  }
+}
+
+.fallback {
+  --thread: color-mix(in srgb, var(--eco-accent) 34%, transparent);
+  background:
+    radial-gradient(circle at 52% 8%, var(--eco-accent) 2px, var(--bloom) 4px, transparent 18px),
+    radial-gradient(ellipse 42% 34% at 52% 42%, transparent 99%, var(--thread) 99.5%, transparent 100%),
+    radial-gradient(ellipse 39% 24% at 54% 32%, transparent 99%, var(--thread) 99.5%, transparent 100%);
+}
+
+.art canvas[data-ready] + .fallback { display: none; }
+
+/* Un único velo evita volver a componer el grupo completo en cada fotograma. */
+.veil {
+  background: var(--eco-bg);
+  transition: opacity 380ms ease;
+}
+
+.stage[data-eco-background="static"] .veil { transition: none; }
+
+:global(body):has(:global(.ant-drawer-open), :global(.ant-modal-mask)) .veil {
+  --exposure: 0.38;
+}
+
+:global(body):has(:global(input[name="backgroundIntensity"]:is(:active, :focus))) .veil {
+  transition: none;
+}
+
+@media print, (forced-colors: active) {
+  .stage { display: none; }
+}

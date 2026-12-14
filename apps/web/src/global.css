@@ -23,6 +23,9 @@
 
 :root[data-theme="light"] { color-scheme: light; }
 
+/* Mantiene el fondo fijo detrás de las rutas y por encima de la base del documento. */
+#root { isolation: isolate; }
+
 html, body {
   margin: 0;
   color: var(--eco-fg);

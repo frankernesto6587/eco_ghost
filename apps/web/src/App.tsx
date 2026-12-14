@@ -5,6 +5,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { getAntdTheme } from './theme/antd-theme';
 import { AppRoutes } from './routes';
 import { ErrorBoundary } from './components/feedback';
+import { EcoBackground } from './components/background/EcoBackground';
 import { useUIStore } from './store/ui.store';
 import esES from 'antd/locale/es_ES';
 import { applyPalette } from './theme/palette';
@@ -34,6 +35,7 @@ function App() {
         <ConfigProvider theme={themeConfig} locale={esES}>
           <AntApp>
             <BrowserRouter>
+              <EcoBackground />
               <AppRoutes />
             </BrowserRouter>
           </AntApp>

@@ -15,6 +15,7 @@ import { api } from '@/services/api';
 import { useAuthStore } from '@/store/auth.store';
 import { useUIStore } from '@/store/ui.store';
 import type { UserProfile } from '@ecoghost/shared';
+import { BackgroundControls } from '@/components/background/BackgroundControls';
 import s from './Settings.module.css';
 
 // ---------- Inline service calls ----------
@@ -204,6 +205,7 @@ export default function SettingsPage() {
               ]}
             />
           </div>
+          <BackgroundControls />
         </div>
 
         {/* ── Profile ── */}

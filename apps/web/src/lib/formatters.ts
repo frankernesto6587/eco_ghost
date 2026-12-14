@@ -107,8 +107,28 @@ export function formatMonthLong(month: string): string {
 export function formatRangeLabel(from: string, to: string): string {
   const a = dayjs(from);
   const b = dayjs(to);
-  if (a.isSame(b, 'day')) return a.format('D MMM');
-  if (a.isSame(b, 'month')) return `${a.format('D')} - ${b.format('D MMM')}`;
-  if (a.isSame(b, 'year')) return `${a.format('D MMM')} - ${b.format('D MMM')}`;
+  const end = b.format(b.isSame(dayjs(), 'year') ? 'D MMM' : 'D MMM YYYY');
+  if (a.isSame(b, 'day')) return end;
+  if (a.isSame(b, 'month')) return `${a.format('D')} - ${end}`;
+  if (a.isSame(b, 'year')) return `${a.format('D MMM')} - ${end}`;
   return `${a.format('D MMM YY')} - ${b.format('D MMM YY')}`;
+}
+
+/** Centavos exactos. El código de moneda se muestra aparte para distinguir USD, MN y MLC. */
+const amountFormat = new Intl.NumberFormat('es-CU', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+export function formatAmount(cents: number, signed = false): string {
+  const sign = cents < 0 ? '−' : signed && cents > 0 ? '+' : '';
+  return sign + amountFormat.format(Math.abs(cents) / 100);
+}
+
+/** Admite los dos teclados decimales y los separadores de miles al pegar un importe. */
+export function normalizeAmountInput(input = ''): string {
+  const value = input.replace(/\s/g, '').replace(/^−/, '-');
+  if (/^-?[1-9]\d{0,2}(,\d{3})+(\.\d{0,2})?$/.test(value)) return value.replace(/,/g, '');
+  if (/^-?[1-9]\d{0,2}(\.\d{3})+(,\d{0,2})?$/.test(value)) return value.replace(/\./g, '').replace(',', '.');
+  return value.replace(',', '.');
 }

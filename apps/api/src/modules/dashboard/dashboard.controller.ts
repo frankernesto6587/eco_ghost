@@ -1,12 +1,17 @@
 import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsDateString } from 'class-validator';
+import { IsIn, IsOptional, IsDateString } from 'class-validator';
 import { DashboardService } from './dashboard.service';
 import { Role } from '@prisma/client';
 import { CurrentUser, OrgId, OrgRole } from '../../common/decorators';
 import { RolesGuard } from '../../common/guards';
 
 export class DashboardQueryDto {
+  @ApiPropertyOptional({ enum: ['entries', 'legs'] })
+  @IsOptional()
+  @IsIn(['entries', 'legs'])
+  view?: 'entries' | 'legs';
+
   @ApiPropertyOptional({ example: '2026-01-01' })
   @IsOptional()
   @IsDateString()
@@ -32,6 +37,6 @@ export class DashboardController {
     @OrgRole() role: Role,
     @Query() query: DashboardQueryDto,
   ) {
-    return this.dashboardService.getOverview(orgId, { userId, role }, query.from, query.to);
+    return this.dashboardService.getOverview(orgId, { userId, role }, query.from, query.to, query.view);
   }
 }

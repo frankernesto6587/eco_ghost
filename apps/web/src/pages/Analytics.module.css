@@ -9,20 +9,9 @@
   flex-wrap: wrap;
 }
 
-.pageTitle {
-  font-size: 22px;
-  color: var(--eco-fg);
-  letter-spacing: -0.02em;
-  margin: 0 0 4px;
-  font-weight: 500;
-}
+.pageTitle { composes: title from '../components/common/Workspace.module.css'; }
 
-.pageSubtitle {
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  letter-spacing: 0.06em;
-  color: var(--eco-fg3);
-}
+.pageSubtitle { composes: subtitle from '../components/common/Workspace.module.css'; }
 
 .controls {
   display: flex;

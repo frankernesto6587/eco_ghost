@@ -1,7 +1,6 @@
 /* ═══════ PAGE ═══════ */
 .page {
   max-width: 1360px;
-  font-family: 'Geist', 'Inter', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -14,22 +13,9 @@
   margin-bottom: 28px;
 }
 
-.pageTitle {
-  font-size: 28px;
-  font-weight: 500;
-  letter-spacing: -0.022em;
-  line-height: 1.1;
-  color: var(--eco-fg);
-  margin: 0;
-}
+.pageTitle { composes: title from '../components/common/Workspace.module.css'; }
 
-.pageSub {
-  color: var(--eco-fg3);
-  font-size: 13px;
-  margin-top: 4px;
-  font-family: 'Geist Mono', monospace;
-  letter-spacing: 0.02em;
-}
+.pageSub { composes: subtitle from '../components/common/Workspace.module.css'; }
 
 /* ═══════ SECTIONS LAYOUT ═══════ */
 .sections {

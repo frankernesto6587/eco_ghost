@@ -30,7 +30,7 @@ export function categoryIds(categories: Category[]): Set<string> {
 
 /**
  * Aplana el arbol de categorias al formato que espera TreeSelect,
- * con icono y color. Extraido de Transactions.tsx para reusarlo en el
+ * con icono. Extraido de Transactions.tsx para reusarlo en el
  * drawer de presupuestos y en la asignacion masiva.
  */
 export function flattenCategories(categories: Category[]): CategoryTreeNode[] {
@@ -38,7 +38,7 @@ export function flattenCategories(categories: Category[]): CategoryTreeNode[] {
     id: cat.id,
     title: (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-        <CategoryIcon name={cat.icon} style={{ color: cat.color ?? 'var(--eco-fg3)' }} />
+        <CategoryIcon name={cat.icon} style={{ color: 'var(--eco-fg3)' }} />
         {cat.name}
       </span>
     ),

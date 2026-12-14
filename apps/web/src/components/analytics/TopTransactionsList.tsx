@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import type { TopTransaction } from '@ecoghost/shared';
 import CategoryIcon from '@/components/common/CategoryIcon';
-import { formatCurrency, formatDate } from '@/lib/formatters';
+import { formatAmount, formatDate } from '@/lib/formatters';
 import s from './Analytics.module.css';
 
 interface Props {
@@ -22,12 +22,7 @@ export function TopTransactionsList({ items, currency }: Props) {
         <div key={tx.id} className={s.itemRow}>
           <span
             className={s.rankIcon}
-            style={{
-              background: tx.category?.color
-                ? `color-mix(in oklab, ${tx.category.color} 18%, var(--eco-surface))`
-                : 'var(--eco-surface3)',
-              color: tx.category?.color ?? 'var(--eco-fg4)',
-            }}
+            style={{ background: 'var(--eco-surface3)', color: 'var(--eco-fg2)' }}
           >
             <CategoryIcon name="ellipsis" />
           </span>
@@ -38,7 +33,7 @@ export function TopTransactionsList({ items, currency }: Props) {
               {tx.account.name}
             </div>
           </div>
-          <div className={s.itemAmount}>{formatCurrency(tx.amount, currency)}</div>
+          <div className={s.itemAmount}>{formatAmount(tx.amount)} {currency}</div>
         </div>
       ))}
     </div>

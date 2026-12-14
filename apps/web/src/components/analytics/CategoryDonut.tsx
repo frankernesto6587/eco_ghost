@@ -25,7 +25,7 @@ export function CategoryDonut({ nodes, currency, total }: Props) {
     const items = top.map((n, i) => ({
       name: n.categoryId === null ? t('analytics.uncategorized') : n.name,
       amount: n.amount,
-      color: n.categoryId === null ? tokens.fg4 : categoryColor(n.color, i, tokens),
+      color: n.categoryId === null ? tokens.fg4 : categoryColor(i, tokens),
     }));
 
     if (rest.length > 0) {

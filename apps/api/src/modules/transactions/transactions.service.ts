@@ -6,7 +6,7 @@ import { parseEntryDate } from '../../common/date-range.util';
 import { assertOrgRefs } from '../../common/org-refs.util';
 import { assertCategoryFits } from '../../common/category-kind.util';
 import { recomputeDebt } from '../../common/debt-balance.util';
-import { Actor, ENTRY_HEAD, flowWhere, visibleWhere } from '../../common/tx-filters';
+import { Actor, entryWhere, flowWhere, visibleWhere } from '../../common/tx-filters';
 import { assertOpenPeriod } from '../../common/period-lock.util';
 import { decideStatusFor, statusFields } from '../../common/approval-policy';
 import { TelegramService } from '../telegram/telegram.service';
@@ -290,7 +290,8 @@ export class TransactionsService {
   async findAll(orgId: string, query: TransactionQueryDto, actor: Actor) {
     const { page = 1, limit = 15, sortBy, sortOrder } = query;
 
-    const where = await this.buildWhere(orgId, query, actor);
+    const filters = await this.buildWhere(orgId, query, actor);
+    const where = query.view === 'entries' ? entryWhere(filters) : filters;
     // reportAmount/valuationStatus al dia (recalcula solo si cambio algo)
     await this.valuation.ensureFresh(orgId);
 
@@ -305,7 +306,8 @@ export class TransactionsService {
     const [transactions, total] = await Promise.all([
       this.prisma.transaction.findMany({
         where,
-        orderBy,
+        // Desempate estable incluso al ordenar por fecha, importe o descripción.
+        orderBy: query.view === 'entries' ? [orderBy, { id: dir }] : orderBy,
         skip: (page - 1) * limit,
         take: limit,
         include: TRANSACTION_INCLUDE,
@@ -799,14 +801,7 @@ export class TransactionsService {
       balance[currency] = (income[currency] ?? 0) - (expense[currency] ?? 0);
     }
 
-    // Filas como las ve la lista: un traspaso o cambio cuenta una vez, aunque
-    // solo coincida la pierna que entra (al filtrar por la cuenta destino).
-    const [heads, loneIncoming] = await Promise.all([
-      this.prisma.transaction.count({ where: { AND: [where, ENTRY_HEAD] } }),
-      this.prisma.transaction.count({
-        where: { AND: [where, { linkedBy: { isNot: null } }, { NOT: { linkedBy: { is: where } } }] },
-      }),
-    ]);
+    const count = await this.prisma.transaction.count({ where: entryWhere(where) });
 
     // En la moneda de estadisticas, a mercado como el panel. Sin tasa no suma: va en `incomplete`.
     let report: { currency: string; income: number; expense: number; incomplete: number } | null = null;
@@ -819,7 +814,7 @@ export class TransactionsService {
       }
     }
 
-    return { income, expense, balance, count: heads + loneIncoming, report };
+    return { income, expense, balance, count, report };
   }
 }
 

@@ -1,190 +1,69 @@
-import { Drawer, Button, Popconfirm } from 'antd';
-import { EditOutlined, DeleteOutlined } from '@ant-design/icons';
+import { useState } from 'react';
+import { Button, Drawer } from 'antd';
+import { Pencil } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { formatCurrency } from '@/lib/formatters';
-import { reportMoney, signedMoney, useValuationStatus } from '@/hooks/useValuation';
+import type { DashboardTransaction } from '@ecoghost/shared';
+import { formatAmount } from '@/lib/formatters';
+import { isPair, legs, typeLabels } from '@/lib/movements';
+import { useValuationStatus } from '@/hooks/useValuation';
+import { usePermissions } from '@/hooks/usePermissions';
+import { useIsMobile } from '@/hooks/useIsMobile';
 import { valuationService } from '@/services/valuation.service';
+import { MovementAmounts, MovementIcon, MovementStatus } from './MovementRow';
+import { TransactionEditor } from './TransactionEditor';
+import { DeleteTransactionsButton } from './DeleteTransactionsButton';
 import dayjs from 'dayjs';
 import css from './TransactionDrawer.module.css';
 
-// The Transaction type - match what Transactions.tsx uses
-export interface DrawerTransaction {
-  id: string;
-  date: string;
-  description: string;
-  amount: number;
-  type: string; // 'INCOME' | 'EXPENSE' | 'TRANSFER' | 'EXCHANGE'
-  notes: string | null;
-  category: { id: string; name: string; icon: string | null; color: string | null } | null;
-  account: { id: string; name: string; type: string; currency: string; icon: string | null };
-  toAccount?: { id: string; name: string; currency: string } | null;
-  toAmount?: number | null;
-  linkedTransactionId?: string | null;
-  createdAt?: string;
-  updatedAt?: string;
-  deleteReason?: string | null;
-}
+export type TransactionDialog = DashboardTransaction | 'create';
 
-interface TransactionDrawerProps {
-  transaction: DrawerTransaction | null;
-  open: boolean;
-  onClose: () => void;
-  onEdit?: (tx: DrawerTransaction) => void;
-  onDelete?: (tx: DrawerTransaction) => void;
-  /** Edit/delete saved transactions (OWNER, ADMIN) */
-  canEdit: boolean;
-  isMobile?: boolean;
-}
-
-const TYPE_LABELS: Record<string, string> = {
-  INCOME: 'Ingreso',
-  EXPENSE: 'Gasto',
-  TRANSFER: 'Transferencia',
-  EXCHANGE: 'Cambio',
-};
-
-export default function TransactionDrawer({ transaction: tx, open, onClose, onEdit, onDelete, canEdit, isMobile }: TransactionDrawerProps) {
-  if (!tx) return null;
-
-  const currency = tx.account?.currency ?? 'USD';
-  const isIncome = tx.type === 'INCOME';
-  const isExpense = tx.type === 'EXPENSE';
-  const isTransfer = tx.type === 'TRANSFER';
-  const isExchange = tx.type === 'EXCHANGE';
-
-  const amtClass = isIncome ? css.amtPos : isExpense ? css.amtNeg : css.amtNeu;
-  const prefix = isIncome ? '+' : isExpense ? '\u2212' : '\u2194 ';
-
-  const typeClass = isIncome ? css.typeBadgeInc : isExpense ? css.typeBadgeExp
-    : isTransfer ? css.typeBadgeTr : css.typeBadgeFx;
-
+export default function TransactionDrawer({ value, onClose }: { value: TransactionDialog; onClose: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const { canWrite, canEditTx } = usePermissions();
+  const mobile = useIsMobile();
+  if (value === 'create') return canWrite ? <TransactionEditor onClose={onClose} /> : null;
+  const tx = value;
+  const { origin, destination } = legs(tx);
+  if (editing && canEditTx) return <TransactionEditor tx={tx} onClose={onClose} />;
   return (
     <Drawer
-      open={open}
-      onClose={onClose}
-      placement={isMobile ? 'bottom' : 'right'}
-      width={isMobile ? '100%' : 420}
-      height={isMobile ? '85vh' : undefined}
-      closable={false}
-      styles={{
-        body: { padding: 0, background: 'var(--eco-surface)', color: 'var(--eco-fg)', overflowY: 'auto' },
-        header: { display: 'none' },
-        wrapper: isMobile ? { borderRadius: '14px 14px 0 0', overflow: 'hidden' } : undefined,
-      }}
-    >
-      {/* Header */}
-      <div className={css.header}>
-        <span className={`${css.typeBadge} ${typeClass}`}>
-          <span className={css.typeDot} />
-          {TYPE_LABELS[tx.type] ?? tx.type}
-        </span>
-        <span className={css.txId}>{tx.id.slice(0, 12)}</span>
-        <button className={css.closeBtn} onClick={onClose} type="button">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M6 6l12 12M18 6 6 18" /></svg>
-        </button>
-      </div>
-
-      {/* Body */}
-      <div className={css.body}>
-        {/* Amount */}
-        <div className={`${css.amount} ${amtClass}`}>
-          {prefix}{formatCurrency(Math.abs(tx.amount), currency)}
-          <span className={css.amtCur}>{currency.toLowerCase()}</span>
-        </div>
-        {isExchange && tx.toAmount && tx.toAccount && (
-          <div className={css.exchangeInfo}>
-            &rarr; {formatCurrency(Math.abs(tx.toAmount), tx.toAccount.currency)} {tx.toAccount.currency.toLowerCase()}
-          </div>
-        )}
-        <div className={css.desc}>{tx.description}</div>
-
-        {/* Meta fields */}
-        <dl className={css.meta}>
-          <dt>Fecha</dt>
-          <dd>{dayjs(tx.date).format('ddd DD MMM YYYY \u00B7 HH:mm')}</dd>
-
-          <dt>Cuenta</dt>
-          <dd>
-            <span className={css.chip}>
-              <span className={css.chipDot} style={{ background: 'var(--eco-accent)' }} />
-              {tx.account.name}
-            </span>
-          </dd>
-
-          {(isTransfer || isExchange) && tx.toAccount && (
-            <>
-              <dt>Cuenta destino</dt>
-              <dd>
-                <span className={css.chip}>
-                  <span className={css.chipDot} style={{ background: 'var(--eco-pos)' }} />
-                  {tx.toAccount.name}
-                </span>
-              </dd>
-            </>
-          )}
-
-          {/* Transferencias y cambios no llevan categoria. */}
-          {!isTransfer && !isExchange && (
-            <>
-              <dt>Categor&iacute;a</dt>
-              <dd>
-                {tx.category ? (
-                  <span className={css.chip}>
-                    <span className={css.chipDot} style={{ background: tx.category.color ?? 'var(--eco-fg4)' }} />
-                    {tx.category.name}
-                  </span>
-                ) : (
-                  <span className={css.dimmed}>sin categor&iacute;a</span>
-                )}
-              </dd>
-            </>
-          )}
-
-          {tx.notes && (
-            <>
-              <dt>Notas</dt>
-              <dd className={css.notes}>{tx.notes}</dd>
-            </>
-          )}
-
-          {tx.createdAt && (
-            <>
-              <dt>Creado</dt>
-              <dd>{dayjs(tx.createdAt).format('DD MMM YYYY \u00B7 HH:mm')}</dd>
-            </>
-          )}
-        </dl>
-
-        {(isExpense || isExchange) && <FxDetail txId={tx.id} currency={currency} />}
-      </div>
-
-      {/* Footer actions */}
-      {canEdit && (
+      open onClose={onClose} title="Detalle de la transacción"
+      placement={mobile ? 'bottom' : 'right'} width={440} height="85dvh"
+      footer={canEditTx && (
         <div className={css.footer}>
-          {onEdit && (
-            <Button icon={<EditOutlined />} onClick={() => onEdit(tx)}>
-              Editar
-            </Button>
-          )}
-          {onDelete && (
-            <Popconfirm
-              title="Eliminar transacci&oacute;n"
-              description="&iquest;Est&aacute;s seguro?"
-              onConfirm={() => onDelete(tx)}
-              okText="Eliminar"
-              cancelText="Cancelar"
-            >
-              <Button danger icon={<DeleteOutlined />}>
-                Eliminar
-              </Button>
-            </Popconfirm>
-          )}
+          <DeleteTransactionsButton ids={[origin.id]} onDeleted={onClose} description={tx.description} />
+          <Button type="primary" icon={<Pencil size={16} />} onClick={() => setEditing(true)}>
+            Editar
+          </Button>
         </div>
       )}
+    >
+      <div className={css.detail}>
+        <div className={css.kind}>
+          <MovementIcon tx={tx} />{typeLabels[tx.type]}<MovementStatus tx={tx} />
+        </div>
+        <h2>{tx.description}</h2>
+        <div className={css.amount}><MovementAmounts tx={tx} /></div>
+        {tx.status === 'PENDING' && <p>Este movimiento no cuenta en los saldos hasta que se apruebe.</p>}
+        {tx.status === 'REJECTED' && <p>{tx.rejectionReason ?? 'Este movimiento no cuenta en los saldos.'}</p>}
+        <dl className={css.meta}>
+          <dt>Fecha</dt><dd>{dayjs(tx.date).format('D MMM YYYY · HH:mm')}</dd>
+          <dt>{destination ? 'Origen' : 'Cuenta'}</dt><dd>{origin.account.name} · {origin.account.currency}</dd>
+          {destination && <><dt>Destino</dt><dd>{destination.account.name} · {destination.account.currency}</dd></>}
+          {!isPair(tx.type) && <><dt>Categoría</dt><dd>{tx.category?.name ?? 'Sin categoría'}</dd></>}
+          {tx.notes && <><dt>Notas</dt><dd className={css.notes}>{tx.notes}</dd></>}
+          {tx.createdAt && <><dt>Registro</dt><dd>{dayjs(tx.createdAt).format('D MMM YYYY · HH:mm')}</dd></>}
+          <dt>ID</dt><dd className={css.id}>{origin.id}</dd>
+        </dl>
+        {(tx.type === 'EXPENSE' || tx.type === 'EXCHANGE') && tx.status === 'APPROVED' &&
+          <FxDetail txId={origin.id} currency={origin.account.currency} />}
+      </div>
     </Drawer>
   );
 }
 
+const reportMoney = (cents: number, currency: string) => formatAmount(cents) + ' ' + currency;
+const signedMoney = (cents: number, currency: string) => formatAmount(cents, true) + ' ' + currency;
 const num = (v: number) => new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 }).format(v);
 
 /**
@@ -237,7 +116,7 @@ function FxDetail({ txId, currency }: { txId: string; currency: string }) {
         <ul className={css.fxParts}>
           {data.parts.map((p, i) => (
             <li key={i}>
-              {formatCurrency(p.qty, p.currency)} {p.currency.toLowerCase()} ·{' '}
+              {formatAmount(p.qty)} {p.currency} ·{' '}
               {p.lot
                 ? `${p.lot.origin === 'EXCHANGE' ? 'cambio' : p.lot.origin === 'CARRY' ? 'cambio entre monedas' : 'entrada'} del ${dayjs(p.lot.day).format('DD/MM')}` +
                   (p.lot.origin === 'EXCHANGE' && p.lot.rate ? ` a ${num(p.lot.rate)}` : '') +

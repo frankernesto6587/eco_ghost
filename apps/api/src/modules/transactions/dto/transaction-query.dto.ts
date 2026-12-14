@@ -3,6 +3,7 @@ import {
   IsBoolean,
   IsDateString,
   IsInt,
+  IsIn,
   IsOptional,
   IsString,
   Max,
@@ -15,6 +16,11 @@ import { Type, Transform } from 'class-transformer';
 import { TransactionStatus } from '@prisma/client';
 
 export class TransactionQueryDto {
+  @ApiPropertyOptional({ enum: ['entries', 'legs'], description: 'Una fila por operación o por cuenta (predeterminado).' })
+  @IsOptional()
+  @IsIn(['entries', 'legs'])
+  view?: 'entries' | 'legs';
+
   @ApiPropertyOptional({ example: '2026-01-01' })
   @IsOptional()
   @IsDateString()

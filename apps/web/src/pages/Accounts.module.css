@@ -1,328 +1,47 @@
-/* ═══════ PAGE ═══════ */
-.page {
-  max-width: 1360px;
-  font-family: 'Geist', 'Inter', system-ui, sans-serif;
-  -webkit-font-smoothing: antialiased;
-}
-
-/* ═══════ PAGE HEADER ═══════ */
-.pageHead {
+.group > header, .head, .balance {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 28px;
+  gap: 10px;
+  align-items: center;
 }
 
-.pageTitle {
-  font-size: 28px;
-  font-weight: 500;
-  letter-spacing: -0.022em;
-  line-height: 1.1;
-  color: var(--eco-fg);
-  margin: 0;
-}
-
-.pageSub {
+.group > header { justify-content: space-between; font-size: 13px; color: var(--eco-fg3); margin: 2px 0 12px; }
+.group h2, .group h3, .group strong { color: var(--eco-fg); margin: 0; font-weight: 660; }
+.group h2 { font-size: 17px; }
+.group header strong { margin-left: 5px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(285px, 100%), 1fr)); gap: 14px; }
+.account {
+  display: flex;
+  flex-direction: column;
   color: var(--eco-fg3);
   font-size: 13px;
-  margin-top: 4px;
-  font-family: 'Geist Mono', monospace;
-  letter-spacing: 0.02em;
+  padding: 18px 20px 12px;
+  container-type: inline-size;
 }
-
-.pageActions {
-  display: flex;
-  gap: 8px;
-}
-
-/* ═══════ GROUP HEADER ═══════ */
-.groupHd {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 8px 0 12px;
-}
-
-.groupTitle {
-  font-size: 12px;
-  font-family: 'Geist Mono', monospace;
-  letter-spacing: 0.14em;
-  color: var(--eco-fg3);
-  text-transform: uppercase;
-  margin: 0;
-  white-space: nowrap;
-}
-
-.groupLine {
-  flex: 1;
-  height: 1px;
-  background: var(--eco-line-soft);
-}
-
-.groupTotal {
-  font-family: 'Geist Mono', monospace;
-  font-size: 12px;
-  color: var(--eco-fg);
-  font-feature-settings: 'tnum';
-  white-space: nowrap;
-}
-
-.groupTotalLabel {
-  color: var(--eco-fg3);
-}
-
-/* ═══════ ACCOUNTS GRID ═══════ */
-.accountsGrid {
+.icon, .head > button {
+  background: var(--eco-surface3);
+  color: var(--eco-fg2);
+  border: 0;
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 14px;
-  margin-bottom: 28px;
-}
-
-/* ═══════ ACCOUNT CARD ═══════ */
-.accCard {
-  background: var(--eco-surface);
-  border: 1px solid var(--eco-line);
-  border-radius: 14px;
-  padding: 18px 20px;
-  position: relative;
-  overflow: hidden;
-  cursor: pointer;
-  transition: border-color 0.12s, transform 0.12s;
-}
-
-.accCard:hover {
-  border-color: var(--eco-fg4);
-}
-
-.accCard::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: var(--card-color, var(--eco-accent));
-}
-
-/* Header row */
-.accHead {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin-bottom: 16px;
-}
-
-.accIcon {
-  width: 36px;
-  height: 36px;
+  place-items: center;
+  width: 40px;
+  height: 40px;
   border-radius: 10px;
-  background: var(--card-color, var(--eco-accent));
-  color: var(--eco-accent-ink);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-family: 'Geist Mono', monospace;
-  font-weight: 600;
-  font-size: 13px;
-  letter-spacing: 0.02em;
   flex-shrink: 0;
 }
-
-.accMeta {
-  flex: 1;
-  min-width: 0;
-}
-
-.accName {
-  font-size: 15px;
-  font-weight: 500;
-  letter-spacing: -0.005em;
-  margin-bottom: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--eco-fg);
-}
-
-.accSub {
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  color: var(--eco-fg3);
-  letter-spacing: 0.02em;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.accSubDot {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--eco-fg4);
-}
-
-.accMore {
-  color: var(--eco-fg4);
-  padding: 4px;
-  border-radius: 6px;
-  line-height: 1;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.accMore:hover {
-  color: var(--eco-fg);
-  background: var(--eco-surface2);
-}
-
-/* Balance */
-.accBalance {
-  font-family: 'Geist Mono', monospace;
-  font-size: 26px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  font-feature-settings: 'tnum';
-  display: flex;
-  align-items: baseline;
-  gap: 3px;
-  line-height: 1;
-  margin-bottom: 6px;
-  color: var(--eco-fg);
-}
-
-.accBalNeg {
-  color: var(--eco-neg);
-}
-
-.accBalCur {
-  font-size: 13px;
-  color: var(--eco-fg3);
-}
-
-.accBalDec {
-  color: var(--eco-fg3);
-  font-size: 18px;
-}
-
-.accEquiv {
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  color: var(--eco-fg3);
-  letter-spacing: 0.02em;
-  margin-bottom: 14px;
-}
-
-/* Mini chart */
-.miniChart {
-  height: 40px;
-  margin: 0 -4px;
-}
-
-.miniChart svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-/* Footer */
-.accFoot {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--eco-line-soft);
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  color: var(--eco-fg3);
-  letter-spacing: 0.02em;
-}
-
-.accDeltaPos {
-  color: var(--eco-pos);
-}
-
-.accDeltaNeg {
-  color: var(--eco-neg);
-}
-
-/* ═══════ ADD NEW CARD ═══════ */
-.addCard {
-  background: var(--eco-surface);
-  border: 1px dashed var(--eco-line);
-  border-radius: 14px;
-  color: var(--eco-fg3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 220px;
-  cursor: pointer;
-  transition: border-color 0.12s, color 0.12s, background 0.12s;
-}
-
-.addCard:hover {
-  border-color: var(--eco-accent);
-  color: var(--eco-accent);
-  background: var(--eco-accent-weak);
-}
-
-.addCardPlus {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  border: 1.5px dashed currentColor;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.addCardLabel {
-  font-family: 'Geist Mono', monospace;
-  font-size: 12px;
-  letter-spacing: 0.04em;
-}
-
-.addCardSub {
-  font-size: 11px;
-  color: var(--eco-fg4);
-  font-family: 'Geist Mono', monospace;
-}
-
-/* ═══════ LOADING / EMPTY ═══════ */
-.loading {
-  display: flex;
-  justify-content: center;
-  padding-top: 120px;
-}
-
-.emptyState {
-  text-align: center;
-  padding: 40px;
-  color: var(--eco-fg3);
-  font-size: 14px;
-}
-
-/* ═══════ RESPONSIVE ═══════ */
-@media (max-width: 1000px) {
-  .accountsGrid {
-    grid-template-columns: 1fr 1fr;
-  }
-}
-
-@media (max-width: 900px) {
-  .pageHead {
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .accountsGrid {
-    grid-template-columns: 1fr;
-  }
+.icon { font-size: 14px; font-weight: 680; overflow: hidden; }
+.head > button { margin-left: auto; background: transparent; color: var(--eco-fg3); }
+.head > button:hover { background: var(--eco-surface3); color: var(--eco-fg); }
+.edit { border: 0; color: inherit; padding: 0; text-align: left; background: none; overflow-wrap: anywhere; }
+.edit:hover { color: var(--eco-accent); }
+.head h3 { font-size: 15px; overflow-wrap: anywhere; }
+.head div > span { font-size: 12px; }
+.balance { font-weight: 600; margin: 16px 0; align-items: baseline; flex-wrap: wrap; gap: 0 6px; }
+.balance strong { font-size: clamp(21px, 8.5cqi, 26px); letter-spacing: -.03em; }
+.account p { margin: -8px 0 12px; }
+.account a { padding: 10px 0 0; border-top: 1px solid var(--eco-line-soft); margin-top: auto; justify-content: space-between; min-height: 40px; }
+@media (max-width: 767px) {
+  .account { padding: 12px 15px 8px; }
+  .cards { gap: 10px; }
+  .balance { margin: 10px 0; }
+  .group h2 { font-size: 15px; }
 }

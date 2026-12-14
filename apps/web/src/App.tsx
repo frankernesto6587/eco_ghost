@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useLayoutEffect, useMemo } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ConfigProvider, App as AntApp } from 'antd';
 import { BrowserRouter } from 'react-router-dom';
@@ -6,6 +6,8 @@ import { getAntdTheme } from './theme/antd-theme';
 import { AppRoutes } from './routes';
 import { ErrorBoundary } from './components/feedback';
 import { useUIStore } from './store/ui.store';
+import esES from 'antd/locale/es_ES';
+import { applyPalette } from './theme/palette';
 import './i18n';
 
 const queryClient = new QueryClient({
@@ -24,17 +26,12 @@ function App() {
   const isDark = useUIStore((s) => s.isDark);
   const themeConfig = useMemo(() => getAntdTheme(isDark), [isDark]);
 
-  useEffect(() => {
-    const theme = isDark ? 'dark' : 'light';
-    document.documentElement.setAttribute('data-theme', theme);
-    document.documentElement.style.background = isDark ? '#21222c' : '#ece9df';
-    document.body.style.background = isDark ? '#21222c' : '#ece9df';
-  }, [isDark]);
+  useLayoutEffect(() => applyPalette(isDark), [isDark]);
 
   return (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
-        <ConfigProvider theme={themeConfig}>
+        <ConfigProvider theme={themeConfig} locale={esES}>
           <AntApp>
             <BrowserRouter>
               <AppRoutes />

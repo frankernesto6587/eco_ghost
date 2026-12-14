@@ -22,6 +22,25 @@ export const ENTRY_HEAD = {
   OR: [{ type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] } }, { linkedTransactionId: { not: null } }],
 } satisfies Prisma.TransactionWhereInput;
 
+/**
+ * Una fila por operación ANTES de paginar. Si solo coincide la cuenta de
+ * destino, conservamos la entrada con su enlace al origen. El resumen usa
+ * exactamente el mismo criterio que la lista.
+ */
+export function entryWhere(where: Prisma.TransactionWhereInput): Prisma.TransactionWhereInput {
+  return {
+    AND: [
+      where,
+      {
+        OR: [
+          ENTRY_HEAD,
+          { linkedBy: { isNot: null }, NOT: { linkedBy: { is: where } } },
+        ],
+      },
+    ],
+  };
+}
+
 /** Quien mira una lista: de su rol depende que pendientes y rechazados ve. */
 export interface Actor {
   userId: string;

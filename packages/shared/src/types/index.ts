@@ -156,19 +156,31 @@ export interface DashboardDailyBalance {
   balances: Record<string, number>;
 }
 
-/** Transaccion tal como la anida el dashboard (category/account expandidos) */
-export interface DashboardTransaction {
+/** Cuenta e importe de un lado de una transferencia o cambio. */
+export interface TransactionLeg {
   id: string;
+  amount: number;
+  accountId: string;
+  account: { id: string; name: string; currency: string };
+}
+
+/** Datos comunes a los movimientos del panel y del historial. */
+export interface DashboardTransaction extends TransactionLeg {
   date: string;
   description: string;
-  amount: number;
   type: `${TransactionType}`;
   notes: string | null;
   categoryId: string | null;
-  accountId: string;
+  createdAt: string;
+  debtId: string | null;
   linkedTransactionId: string | null;
+  linkedTransaction?: TransactionLeg | null;
+  linkedBy?: TransactionLeg | null;
+  marketAmount?: number | null;
+  valuationStatus?: 'EXACT' | 'ESTIMATE' | 'MISSING_RATE' | null;
+  rejectionReason?: string | null;
   status: `${TransactionStatus}`;
-  category: { id: string; name: string; icon: string | null; color: string | null } | null;
+  category: { id: string; name: string; icon: string | null; color: string | null; isAdjustment?: boolean } | null;
   account: { id: string; name: string; type: string; currency: string; icon: string | null };
 }
 

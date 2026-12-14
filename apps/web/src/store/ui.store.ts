@@ -14,7 +14,7 @@ function loadThemeMode(): ThemeMode {
   } catch {
     // ignore
   }
-  return 'light';
+  return 'dark';
 }
 
 function resolveIsDark(mode: ThemeMode): boolean {
@@ -56,7 +56,7 @@ const defaultFilters: StoredFilters = {
   currency: undefined,
   dateFrom: null,
   dateTo: null,
-  sortBy: 'createdAt',
+  sortBy: 'date',
   sortOrder: 'desc',
 };
 

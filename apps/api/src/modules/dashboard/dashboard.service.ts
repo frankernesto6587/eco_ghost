@@ -51,7 +51,7 @@ export class DashboardService {
     };
   }
 
-  async getOverview(orgId: string, actor: Actor, from?: string, to?: string) {
+  async getOverview(orgId: string, actor: Actor, from?: string, to?: string, view: 'entries' | 'legs' = 'legs') {
     const now = new Date();
     // Fronteras del rango en APP_TZ. `rangeEnd` es EXCLUSIVO: se compara con `lt`.
     const range = resolveRange(toDayLabel(from), toDayLabel(to));
@@ -61,7 +61,8 @@ export class DashboardService {
     // Get all active accounts
     const accounts = await this.prisma.account.findMany({
       where: { orgId, isActive: true },
-      select: { id: true, currency: true },
+      select: { id: true, name: true, currency: true },
+      orderBy: { name: 'asc' },
     });
 
     const accountIds = accounts.map((a) => a.id);
@@ -129,20 +130,14 @@ export class DashboardService {
       balance30dAgo[currency] = (balance30dAgo[currency] ?? 0) + bal;
     }
 
-    const allAccounts = await this.prisma.account.findMany({
-      where: { orgId, isActive: true },
-      select: { id: true, name: true, currency: true },
-      orderBy: { name: 'asc' },
-    });
-
-    const accountBalances = allAccounts
+    const accountBalances = accounts
       .map((a) => ({
         id: a.id,
         name: a.name,
         currency: a.currency,
         balance: accountBalanceMap.get(a.id) ?? 0,
       }))
-      .filter((a) => a.balance !== 0);
+      .filter((a) => view === 'entries' || a.balance !== 0);
 
     // Total balance by currency (derived from correct per-account balances)
     const totalBalance: Record<string, number> = {};
@@ -165,12 +160,17 @@ export class DashboardService {
     // Recent transactions (last 10)
     const recentTransactions = await this.prisma.transaction.findMany({
       // Lo pendiente que el usuario puede ver sale tambien, marcado por su estado.
-      where: { orgId, deletedAt: null, AND: [visibleWhere(actor)] },
+      where: { orgId, deletedAt: null, AND: [visibleWhere(actor)], ...(view === 'entries' && ENTRY_HEAD) },
       orderBy: { createdAt: 'desc' },
       take: 10,
       include: {
         category: true,
         account: true,
+        ...(view === 'entries' && {
+          linkedTransaction: {
+            select: { id: true, amount: true, accountId: true, account: { select: { id: true, name: true, currency: true } } },
+          },
+        }),
       },
     });
 

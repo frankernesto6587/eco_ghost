@@ -1,7 +1,6 @@
 /* ═══════ PAGE ═══════ */
 .page {
   max-width: 1360px;
-  font-family: 'Geist', 'Inter', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -14,22 +13,9 @@
   margin-bottom: 28px;
 }
 
-.pageTitle {
-  font-size: 28px;
-  font-weight: 500;
-  letter-spacing: -0.022em;
-  line-height: 1.1;
-  color: var(--eco-fg);
-  margin: 0;
-}
+.pageTitle { composes: title from '../components/common/Workspace.module.css'; }
 
-.pageSub {
-  color: var(--eco-fg3);
-  font-size: 13px;
-  margin-top: 4px;
-  font-family: 'Geist Mono', monospace;
-  letter-spacing: 0.02em;
-}
+.pageSub { composes: subtitle from '../components/common/Workspace.module.css'; }
 
 .pageActions {
   display: flex;
@@ -76,8 +62,8 @@
   justify-content: center;
   font-size: 16px;
   flex-shrink: 0;
-  background: var(--cat-color, var(--eco-accent-weak));
-  color: var(--cat-fg, var(--eco-accent-ink, var(--eco-fg)));
+  background: var(--eco-surface3);
+  color: var(--eco-fg2);
 }
 
 .catMeta {
@@ -96,6 +82,7 @@
 }
 
 .catDot {
+  background: currentColor;
   display: inline-block;
   width: 8px;
   height: 8px;
@@ -193,8 +180,8 @@
   justify-content: center;
   font-size: 13px;
   flex-shrink: 0;
-  background: var(--cat-color, var(--eco-accent-weak));
-  color: var(--cat-fg, var(--eco-accent-ink, var(--eco-fg)));
+  background: var(--eco-surface3);
+  color: var(--eco-fg2);
 }
 
 .catChildName {
@@ -209,6 +196,7 @@
 }
 
 .catChildDot {
+  background: currentColor;
   display: inline-block;
   width: 6px;
   height: 6px;

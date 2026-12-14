@@ -1,0 +1,173 @@
+.page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.head, .actions, .control, .primary, .link, .cardHead, .flows dt {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.head, .cardHead { justify-content: space-between; }
+.head { margin-bottom: 4px; gap: 12px; flex-wrap: wrap; }
+.title {
+  margin: 0;
+  color: var(--eco-fg);
+  font-size: 29px;
+  line-height: 1.25;
+  letter-spacing: -.04em;
+  font-weight: 730;
+}
+
+.subtitle {
+  margin: 5px 0 0;
+  color: var(--eco-fg3);
+  font-weight: 500;
+  font-size: 13px;
+}
+
+.actions { gap: 10px; flex-wrap: wrap; }
+.control, .primary {
+  background: var(--eco-surface);
+  color: var(--eco-fg2);
+  font-weight: 600;
+  font-size: 13px;
+  min-height: 40px;
+  border-radius: var(--eco-radius-sm);
+  border: 1px solid var(--eco-line);
+  justify-content: center;
+  padding: 0 14px;
+  transition: background .14s, color .14s, border-color .14s;
+  white-space: nowrap;
+}
+
+.control svg { color: var(--eco-fg3); }
+.control:hover, .control[aria-expanded="true"] {
+  color: var(--eco-fg);
+  background: var(--eco-surface2);
+  border-color: var(--eco-fg4);
+}
+
+.control:disabled { opacity: .5; }
+.control[aria-pressed="true"] {
+  color: var(--eco-accent);
+  background: var(--eco-accent-weak);
+  border-color: color-mix(in srgb, var(--eco-accent) 45%, var(--eco-line));
+}
+.control[aria-pressed="true"] svg { color: inherit; }
+
+.primary {
+  color: var(--eco-accent-ink);
+  background: var(--eco-accent);
+  border-color: transparent;
+  font-weight: 750;
+  padding-inline: 16px;
+}
+
+.primary:hover { background: color-mix(in srgb, var(--eco-accent) 86%, var(--eco-fg)); }
+.link {
+  border: 0;
+  background: transparent;
+  color: var(--eco-accent);
+  padding: 4px 0;
+  font-size: 13px;
+  font-weight: 640;
+  gap: 6px;
+}
+.link:hover { color: var(--eco-fg); }
+.link svg { flex-shrink: 0; }
+
+.card {
+  background: var(--eco-surface);
+  border: 1px solid var(--eco-line-soft);
+  border-radius: var(--eco-radius);
+  min-width: 0;
+}
+
+.cardHead { padding: 19px 22px 14px; flex-wrap: wrap; }
+.cardHead h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 680;
+  letter-spacing: -.025em;
+  color: var(--eco-fg);
+}
+
+.empty {
+  padding: 40px 20px;
+  text-align: center;
+  color: var(--eco-fg3);
+  font-size: 14px;
+}
+
+.loading { display: grid; place-items: center; min-height: 46vh; }
+
+.customDates { display: grid; gap: 14px; padding-block: 12px; }
+.customDates label { display: grid; gap: 6px; }
+.customDates [role="alert"] { color: var(--eco-fg2); font-size: 13px; }
+
+.flows {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  container: flows / inline-size;
+}
+
+.flows > div + div { border-left: 1px solid var(--eco-line); padding-left: 12%; }
+.flows dt { color: var(--eco-fg3); font-size: 13px; gap: 6px; font-weight: 550; }
+.flows dd {
+  margin: 5px 0 0;
+  font-size: clamp(16px, 3.5cqi, 22px);
+  line-height: 1.35;
+  font-weight: 670;
+  color: var(--eco-fg);
+  letter-spacing: -.025em;
+}
+.flows [data-positive="true"] { color: var(--eco-accent); }
+
+@container flows (max-width: 520px) {
+  .flows > div + div { padding-left: 8%; }
+  .flows dt { gap: 3px; font-size: 12px; }
+  .flows dd { font-size: clamp(13px, 4.3cqi, 17px); }
+  .flows[data-large="true"] dd { font-size: clamp(12px, 3.5cqi, 16px); }
+}
+
+@container flows (max-width: 320px) {
+  .flows > div + div { padding-left: 4%; }
+  .flows dt { font-size: 11px; }
+  .flows dd { font-size: 12px; }
+  .flows dt svg { display: none; }
+}
+
+@container flows (max-width: 440px) {
+  .flows[data-large="true"] > div {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px;
+    border: 0;
+    padding-left: 0;
+  }
+  .flows[data-large="true"] dd { margin: 0; font-size: 14px; }
+}
+
+@media (max-width: 767px) {
+  .page { gap: 14px; }
+  .head { margin: 0 0 3px; gap: 10px; }
+  .title { font-size: 24px; }
+  .subtitle { font-size: 12px; margin-top: 3px; }
+  .actions { gap: 7px; }
+  .control, .primary { padding: 0 11px; gap: 6px; min-height: 42px; }
+  .cardHead { padding: 15px 15px 10px; }
+  .cardHead h2 { font-size: 16px; }
+  .link { font-size: 12px; min-height: 32px; }
+  .flows { gap: 6px; }
+}

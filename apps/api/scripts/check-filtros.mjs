@@ -32,7 +32,7 @@ const api = async (method, path, body) => {
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : null };
 };
-const list = async (params) => (await api('GET', `/transactions?limit=100&${new URLSearchParams(params)}`)).body;
+const list = async (params) => (await api('GET', `/transactions?${new URLSearchParams({ limit: 100, ...params })}`)).body;
 const found = async (search) => (await list({ search })).data.some((t) => t.id === mine.id);
 
 const accounts = (await api('GET', '/accounts')).body;
@@ -78,6 +78,23 @@ ok(pairSum.count === rows, 'el resumen cuenta cada cambio una vez', { count: pai
 const both = await list({ type: 'EXCHANGE', accountId: `${mn.id},${usd.id}` });
 const bothSum = (await api('GET', `/transactions/summary?${new URLSearchParams({ type: 'EXCHANGE', accountId: `${mn.id},${usd.id}` })}`)).body;
 ok(bothSum.count === rowsOf(both), 'con las dos cuentas, cada cambio sigue contando una vez', { count: bothSum.count, rows: rowsOf(both) });
+
+// La web pide filas por operación. La agrupación tiene que ocurrir antes del
+// LIMIT y conservar la entrada cuando el filtro solo elige el destino.
+const entries = await list({ ...params, view: 'entries' });
+ok(entries.meta.total === pairSum.count, 'el total de filas coincide con el resumen');
+ok(incoming.every((t) => entries.data.some((e) => e.id === t.id && e.linkedBy?.id === t.linkedBy.id)),
+  'al filtrar por destino se conserva su origen');
+const allPairs = await list({ type: 'EXCHANGE', accountId: `${mn.id},${usd.id}`, view: 'entries' });
+const entryId = (t) => t.linkedBy?.id ?? t.id;
+ok(new Set(allPairs.data.map(entryId)).size === bothSum.count && allPairs.meta.total === bothSum.count,
+  'origen y destino juntos dan una sola fila');
+const onePerPage = (page) => list({ view: 'entries', type: 'EXCHANGE', limit: 1, page, sortBy: 'date' });
+const first = await onePerPage(1);
+if (first.meta.totalPages > 1) {
+  const second = await onePerPage(2);
+  ok(entryId(first.data[0]) !== entryId(second.data[0]), 'el mismo cambio no reaparece al avanzar de página');
+}
 
 // ── 4. En la moneda de estadisticas, si la organizacion valora ──────────
 const status = (await api('GET', '/valuation/status')).body;

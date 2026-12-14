@@ -60,7 +60,7 @@ export function CategoryRankingList({
 
   const renderRow = (node: CategoryRollupNode, index: number, isChild: boolean, scale: number) => {
     const key = node.categoryId ?? '__none__';
-    const color = categoryColor(node.color, index, tokens);
+    const color = categoryColor(index, tokens);
     const isOpen = expanded.has(key);
     const hasChildren = node.children.length > 0;
     const uncategorized = node.categoryId === null;

@@ -174,7 +174,7 @@ export default function RatesPage() {
                         >
                           {value !== undefined ? num(value) : needed ? 'falta' : '—'}
                         </span>
-                        {manual !== undefined && <Tag color="purple" style={{ marginLeft: 6, marginRight: 0 }}>a mano</Tag>}
+                        {manual !== undefined && <Tag style={{ marginLeft: 6, marginRight: 0 }}>a mano</Tag>}
                       </td>
                     );
                   })}

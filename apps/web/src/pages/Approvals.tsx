@@ -208,7 +208,7 @@ export default function ApprovalsPage() {
               <article key={item.id} className={`${css.card} ${rejected ? css.cardRejected : ''}`}>
                 <div className={css.top}>
                   <Tag>{KIND_LABEL[item.kind]}</Tag>
-                  <Tag color={rejected ? 'red' : 'gold'}>{rejected ? 'Rechazado' : 'Por aprobar'}</Tag>
+                  <Tag style={{ background: rejected ? 'var(--eco-surface3)' : 'var(--eco-surface2)' }}>{rejected ? 'Rechazado' : 'Por aprobar'}</Tag>
                   <span className={css.desc}>{item.description}</span>
                 </div>
                 <div className={`${css.amount} ${incoming ? css.amountIn : ''}`}>

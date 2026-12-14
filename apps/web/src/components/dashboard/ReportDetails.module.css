@@ -1,0 +1,35 @@
+.report { padding-inline: 22px; }
+.report summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 0;
+  list-style: none;
+  cursor: pointer;
+  font-size: 16px;
+  color: var(--eco-fg);
+  font-weight: 650;
+}
+.report summary::-webkit-details-marker { display: none; }
+.report summary svg { margin-left: auto; flex-shrink: 0; color: var(--eco-fg3); }
+.report[open] summary svg { transform: rotate(180deg); }
+.report summary span + span, .report p { font-size: 13px; color: var(--eco-fg3); font-weight: 500; }
+.columns {
+  border-top: 1px solid var(--eco-line-soft);
+  padding-block: 20px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(315px, 100%), 1fr));
+  gap: 30px 8%;
+}
+.columns h3 { color: var(--eco-fg); font-weight: 650; font-size: 14px; margin: 0 0 14px; }
+.columns dl { display: grid; gap: 10px; margin: 0; font-size: 13px; color: var(--eco-fg2); }
+.columns dl > div { display: flex; justify-content: space-between; gap: 10px; }
+.columns dd { margin: 0; font-weight: 590; }
+.columns dl > div:is(:nth-last-child(2), :nth-last-child(3)) { padding-left: 12px; color: var(--eco-fg3); font-size: 12px; }
+.columns dl > div:last-child { color: var(--eco-fg); font-weight: 650; }
+.columns p { margin: 10px 0 0; }
+@media (max-width: 767px) {
+  .report { padding-inline: 15px; }
+  .report summary { gap: 4px 10px; flex-wrap: wrap; padding: 15px 0; }
+  .report summary span + span { order: 3; width: 100%; font-size: 12px; }
+}

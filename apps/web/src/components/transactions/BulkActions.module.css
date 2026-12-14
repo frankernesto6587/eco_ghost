@@ -1,0 +1,22 @@
+.bar, .actions, .totals { display: flex; gap: 10px; align-items: center; }
+.bar {
+  padding: 12px 18px;
+  background: var(--eco-accent-weak);
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.bar strong { color: var(--eco-accent); }
+.totals {
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 12px;
+  color: var(--eco-fg2);
+  font-variant-numeric: tabular-nums;
+}
+.actions { margin-left: auto; flex-shrink: 0; gap: 6px; }
+.actions :global(.ant-btn-icon) { display: flex; }
+@media (max-width: 767px) {
+  .bar { padding: 10px 12px; }
+  .actions { width: 100%; }
+  .actions :global(.ant-select) { flex: 1; }
+}

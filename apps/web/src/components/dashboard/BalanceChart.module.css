@@ -1,0 +1,54 @@
+.chart {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  margin: 24px 5px 37px 0;
+  min-height: 132px;
+  flex: 1;
+  font-size: 11px;
+  color: var(--eco-fg4);
+  font-variant-numeric: tabular-nums;
+  font-weight: 530;
+}
+.axis { display: flex; flex-direction: column; justify-content: space-between; text-align: right; line-height: 1; padding-block: calc(0.08 * 132px - .5em); }
+.axis span:only-child { margin-block: auto; }
+.plot { position: relative; }
+.plot svg, .plot input { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.plot input { opacity: 0; margin: 0; cursor: crosshair; touch-action: pan-y; }
+.plot:has(input:focus-visible) { outline: 1px solid var(--eco-accent); outline-offset: 4px; }
+.tick { position: absolute; top: calc(100% + 6px); white-space: nowrap; transform: translateX(-50%); }
+.tick[data-edge="start"] { transform: none; }
+.tick[data-edge="end"] { transform: translateX(-100%); }
+.point {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background: var(--eco-accent);
+  box-shadow: 0 0 0 5px var(--eco-accent-soft);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+}
+.cursor { position: absolute; height: 100%; border-left: 1px dashed var(--eco-fg4); }
+.tooltip {
+  position: absolute;
+  top: -18px;
+  background: var(--eco-surface2);
+  color: var(--eco-fg);
+  font-size: 12px;
+  font-weight: 620;
+  line-height: 1.45;
+  border-radius: 8px;
+  width: max-content;
+  max-width: 100%;
+  border: 1px solid var(--eco-line);
+  padding: 6px 10px;
+  box-shadow: var(--eco-shadow2);
+}
+.empty { color: var(--eco-fg3); margin-block: auto; padding: 32px 0; font-size: 13px; }
+@media (max-width: 767px) {
+  .chart { min-height: 95px; font-size: 10px; margin-block: 18px 32px; gap: 10px; }
+  .axis { padding-block: 3px; }
+}
+@media (max-width: 390px) {
+  .tick:not([data-edge]):nth-of-type(even) { display: none; }
+}

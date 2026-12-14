@@ -3,7 +3,6 @@
   max-width: 880px;
   margin: 0 auto;
   padding: 40px 20px 80px;
-  font-family: 'Geist', 'Inter', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   min-height: 100vh;
   color: var(--eco-fg);

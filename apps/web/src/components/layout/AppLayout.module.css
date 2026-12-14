@@ -1,142 +1,235 @@
-/* ═══════ Logo Mark (matches Login page) ═══════ */
-.logoMark {
-  font-size: 22px;
-  font-weight: 500;
-  letter-spacing: -0.04em;
-  line-height: 1;
-  position: relative;
-  padding-top: 8px;
-  color: var(--eco-fg);
-  cursor: default;
+.shell {
+  --gutter: clamp(20px, 2.7vw, 48px);
+  --sidebar: 226px;
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  background: var(--eco-bg);
 }
 
-.logoMark::after {
-  content: '';
-  position: absolute;
+.sidebar {
+  position: sticky;
   top: 0;
-  right: 0;
-  width: 18px;
-  height: 7px;
-  border-top: 2px solid var(--eco-accent);
-  border-radius: 50% / 100% 100% 0 0;
+  height: 100dvh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 22px 14px 12px;
+  background: color-mix(in srgb, var(--eco-surface) 54%, var(--eco-bg));
+  border-right: 1px solid var(--eco-line-soft);
+  scrollbar-width: thin;
 }
 
-.logoMark::before {
-  content: '';
-  position: absolute;
-  top: -3px;
-  right: 2px;
-  width: 12px;
-  height: 6px;
-  border-top: 1.5px solid color-mix(in oklab, var(--eco-accent) 55%, transparent);
-  border-radius: 50% / 100% 100% 0 0;
+.content {
+  width: 100%;
+  max-width: calc(1360px + 2 * var(--gutter));
+  min-width: 0;
+  margin-inline: auto;
+  padding: 32px var(--gutter) 48px;
 }
 
-/* Smaller variant for collapsed sidebar */
-.logoMarkSm {
-  font-size: 16px;
-  padding-top: 6px;
-}
-
-.logoMarkSm::after {
-  width: 14px;
-  height: 5px;
-}
-
-.logoMarkSm::before {
-  top: -2px;
-  right: 2px;
-  width: 9px;
-  height: 5px;
-}
-
-/* ═══════ Mobile Nav Drawer ═══════ */
-.navDrawerItem {
+.brandRow, .mobileHead, .settings, .brand, .profile, .navLink, .orgButton {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 14px 20px;
-  color: var(--eco-fg2);
-  font-size: 15px;
-  font-weight: 400;
-  cursor: pointer;
-  transition: background 0.12s, color 0.12s;
-  border-radius: 10px;
-  margin: 2px 8px;
 }
 
-.navDrawerItem:hover {
-  background: var(--eco-surface2);
-  color: var(--eco-fg);
-}
-
-.navDrawerItemActive {
-  background: var(--eco-accent-weak);
-  color: var(--eco-accent);
-  font-weight: 500;
-}
-
-.navDrawerItemActive:hover {
-  background: var(--eco-accent-soft);
-}
-
-.navDrawerIcon {
-  font-size: 18px;
-  width: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.navDrawerDivider {
-  height: 1px;
-  background: var(--eco-line-soft);
-  margin: 8px 20px;
-}
-
-.navDrawerHeader {
-  display: flex;
-  align-items: center;
+.brandRow {
   justify-content: space-between;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--eco-line-soft);
+  padding-left: 8px;
 }
 
-.navDrawerClose {
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  border: none;
-  background: transparent;
-  color: var(--eco-fg3);
-  cursor: pointer;
-  transition: background 0.12s;
-}
-
-.navDrawerClose:hover {
-  background: var(--eco-surface2);
+.brand {
+  gap: 7px;
   color: var(--eco-fg);
+  font-size: 27px;
+  font-weight: 800;
+  letter-spacing: -.055em;
+  line-height: 1;
 }
 
-/* Menu button in mobile header */
-.menuBtn {
-  width: 36px;
-  height: 36px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  border: none;
+.brand svg, .brand:hover { color: var(--eco-accent); }
+
+.iconButton, .orgButton, .profile, .tabBar button {
   background: transparent;
   color: var(--eco-fg2);
-  cursor: pointer;
-  font-size: 18px;
-  transition: background 0.12s;
+  border: none;
+  padding: 0;
 }
 
-.menuBtn:hover {
+.iconButton {
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--eco-fg3);
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+}
+
+.orgButton {
+  flex-shrink: 0;
+  min-width: 0;
+  padding: 0 11px;
+  height: 42px;
+  gap: 10px;
+  background: var(--eco-surface);
+  border: 1px solid var(--eco-line);
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.orgButton svg, .navLink svg, .profile > :global(.ant-avatar) { flex-shrink: 0; }
+.orgButton svg:last-child, .profile > svg { margin-left: auto; color: var(--eco-fg4); }
+.orgButton > span, .userName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.navigation {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.navLink {
+  gap: 13px;
+  padding: 0 12px;
+  height: 43px;
+  font-size: 14px;
+  font-weight: 540;
+  color: var(--eco-fg3);
+  border-radius: 9px;
+  position: relative;
+  transition: background .15s, color .15s;
+}
+
+.navLink:hover, .orgButton:hover, .iconButton:hover, .profile:hover {
+  color: var(--eco-fg);
   background: var(--eco-surface2);
+}
+
+.navLink[aria-current="page"] {
+  color: var(--eco-accent);
+  background: var(--eco-accent-weak);
+  font-weight: 680;
+}
+
+.badge {
+  background: var(--eco-accent);
+  color: var(--eco-accent-ink);
+  font-size: 11px;
+  font-weight: 750;
+  border-radius: 10px;
+  margin-inline-start: auto;
+  min-width: 18px;
+  padding-inline: 5px;
+  text-align: center;
+  line-height: 18px;
+}
+
+.divider {
+  height: 1px;
+  margin: 13px 10px;
+  background: var(--eco-line-soft);
+}
+
+.settings {
+  margin-top: auto;
+  padding-top: 16px;
+  gap: 2px;
+}
+
+.settings .navLink { flex: 1; }
+
+.profile {
+  gap: 10px;
+  font-weight: 600;
+  padding: 10px 8px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+
+.profile > :global(.ant-avatar) {
+  background: var(--eco-surface3);
+  color: var(--eco-fg);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.compact { --sidebar: 76px; }
+.compact .brandRow, .compact .settings { flex-direction: column; padding-inline: 0; gap: 12px; }
+.compact .brand span, .compact .linkText, .compact .userName,
+.compact .profile > svg, .compact .orgButton > span, .compact .orgButton svg:last-child { display: none; }
+.compact .navLink, .compact .orgButton, .compact .profile { justify-content: center; padding: 0; width: 100%; }
+.compact .settings .navLink { flex: none; }
+.compact .profile { min-height: 46px; }
+.compact .badge { position: absolute; right: 0; top: 0; }
+
+@media (min-width: 768px) and (max-width: 1023px) {
+  .shell:not(.compact) { --sidebar: 194px; }
+  .sidebar { padding-inline: 9px; }
+  .navLink { font-size: 13px; gap: 10px; }
+  .settings { flex-direction: column; align-items: stretch; }
+  .settings .navLink { flex: none; }
+}
+
+@media (max-width: 767px) {
+  .shell { display: block; --gutter: clamp(12px, 4vw, 22px); }
+  .content {
+    padding: 20px var(--gutter) calc(86px + var(--safe-area-bottom));
+  }
+
+  .mobileHead, .tabBar {
+    z-index: 20;
+    background: color-mix(in srgb, var(--eco-bg) 95%, transparent);
+    backdrop-filter: blur(16px);
+  }
+
+  .mobileHead {
+    position: sticky;
+    top: 0;
+    gap: 6px;
+    min-height: 56px;
+    padding: env(safe-area-inset-top, 0px) var(--gutter) 0;
+    border-bottom: 1px solid var(--eco-line-soft);
+  }
+
+  .brand { font-size: 23px; gap: 5px; }
+  .brand svg { width: 24px; }
+  .mobileHead .orgButton {
+    margin-left: auto;
+    flex-shrink: 1;
+    border: 0;
+    background: transparent;
+    gap: 6px;
+    padding: 0 4px;
+    font-size: 13px;
+  }
+  .mobileHead .orgButton svg:first-child, .userName, .profile > svg { display: none; }
+  .mobileHead .profile { padding: 5px 0 5px 3px; }
+  .tabBar {
+    position: fixed;
+    left: 0;
+    bottom: 0;
+    right: 0;
+    padding-bottom: var(--safe-area-bottom);
+    border-top: 1px solid var(--eco-line);
+    display: grid;
+    grid-template-columns: 1fr 1.35fr 1fr 1fr;
+  }
+  .tabBar a, .tabBar button {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 62px;
+    gap: 5px;
+    color: var(--eco-fg3);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .tabBar a[aria-current="page"], .tabBar .moreActive { color: var(--eco-accent); }
+  .tabBar .badge { position: absolute; top: 5px; left: calc(50% + 6px); }
+  .navLink { height: 46px; }
 }

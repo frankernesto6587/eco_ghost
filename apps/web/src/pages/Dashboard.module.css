@@ -1,994 +1,153 @@
-/* ═══════ PAGE ═══════ */
-.page {
-  max-width: 1360px;
-  font-family: 'Geist', 'Inter', system-ui, sans-serif;
-  -webkit-font-smoothing: antialiased;
-}
+.dashboard { container: dashboard / inline-size; }
+.dashboard header p::first-letter { text-transform: uppercase; }
+.grid { display: grid; gap: 20px; grid-template-columns: minmax(0, 1.65fr) minmax(322px, 1fr); }
 
-/* ═══════ PAGE HEADER ═══════ */
-.pageHead {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 28px;
-}
-
-.pageTitle {
-  font-size: 28px;
-  font-weight: 500;
-  letter-spacing: -0.022em;
-  line-height: 1.1;
-  color: var(--eco-fg);
-  margin: 0;
-}
-
-.pageSub {
-  color: var(--eco-fg3);
-  font-size: 13px;
-  margin-top: 4px;
-  font-family: 'Geist Mono', monospace;
-  letter-spacing: 0.02em;
-}
-
-.pageActions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-/* ═══════ DATE FILTER ═══════ */
-.filterChip {
-  padding: 6px 10px;
-  border-radius: 8px;
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  letter-spacing: 0.02em;
-  color: var(--eco-fg2);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 1px solid var(--eco-line);
-  background: var(--eco-surface);
-  transition: border-color 0.15s;
-  user-select: none;
-}
-
-.filterChip:hover {
-  border-color: var(--eco-fg4);
-}
-
-.filterChipActive {
-  composes: filterChip;
-  background: var(--eco-accent-weak);
-  border-color: color-mix(in oklab, var(--eco-accent) 35%, transparent);
-}
-
-.filterKey {
-  color: var(--eco-fg3);
-  margin-right: 2px;
-}
-
-.filterVal {
-  color: var(--eco-fg);
-  font-weight: 500;
-}
-
-.filterCaret {
-  color: var(--eco-fg4);
-  font-size: 9px;
-  margin-left: 4px;
-}
-
-/* ═══════ HERO GRID ═══════ */
-.heroGrid {
-  display: grid;
-  grid-template-columns: 1.6fr 1fr;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-/* ═══════ CARD BASE ═══════ */
-.card {
-  background: var(--eco-surface);
-  border: 1px solid var(--eco-line);
-  border-radius: 14px;
-  padding: 18px 20px;
-  position: relative;
-  overflow: hidden;
-}
-
-.card::before {
-  content: '';
-  position: absolute;
-  top: 0; left: 0; right: 0; height: 1px;
-  background: linear-gradient(90deg,
-    transparent,
-    color-mix(in oklab, var(--eco-accent) 55%, transparent) 40%,
-    color-mix(in oklab, var(--eco-accent) 55%, transparent) 60%,
-    transparent);
-}
-
-.cardLabel {
-  font-family: 'Geist Mono', monospace;
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  color: var(--eco-fg3);
-  text-transform: uppercase;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.cardDot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--eco-accent);
-  box-shadow: 0 0 0 3px var(--eco-accent-weak);
-}
-
-.cardDotPos {
-  composes: cardDot;
-  background: var(--eco-pos);
-  box-shadow: 0 0 0 3px var(--eco-pos-soft);
-}
-
-.cardDotNeg {
-  composes: cardDot;
-  background: var(--eco-neg);
-  box-shadow: 0 0 0 3px var(--eco-neg-soft);
-}
-
-/* ═══════ HERO CARD ═══════ */
-.heroCard {
-  composes: card;
-}
-
-.heroCard .cardLabel { margin-bottom: 14px; }
-
-.heroNum {
-  font-size: 40px;
-  font-weight: 500;
-  letter-spacing: -0.03em;
-  line-height: 1.2;
-  font-feature-settings: 'tnum';
-  font-family: 'Geist Mono', monospace;
+.balance {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  padding: 20px 24px 22px;
+  container: balance / inline-size;
 }
 
-.heroCur { font-size: 18px; color: var(--eco-fg3); }
-.heroDec { color: var(--eco-fg3); font-size: 24px; }
-
-.deltaRow {
+.balanceHead, .switcher, .amount, .change, .groupButton, .accountList a, .notices > div {
   display: flex;
-  align-items: center;
   gap: 10px;
-  margin-top: 12px;
-}
-
-.delta {
-  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-family: 'Geist Mono', monospace;
-  font-size: 12px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  color: var(--eco-pos);
-  background: var(--eco-pos-soft);
 }
 
-.deltaNeg {
-  composes: delta;
-  color: var(--eco-neg);
-  background: var(--eco-neg-soft);
-}
-
-.heroNote {
+.balanceHead { justify-content: space-between; flex-wrap: wrap; }
+.balanceHead h2 { margin: 0; color: var(--eco-fg2); font-size: 15px; font-weight: 600; }
+.switcher { background: var(--eco-bg); border-radius: 10px; padding: 3px; gap: 2px; flex-wrap: wrap; }
+.switcher button {
+  font-weight: 660;
   color: var(--eco-fg3);
   font-size: 12px;
-  font-family: 'Geist Mono', monospace;
-  letter-spacing: 0.02em;
+  height: 30px;
+  padding-inline: 13px;
+  background: none;
+  border: 0;
+  border-radius: 7px;
 }
 
-.heroChart {
-  margin-top: 18px;
-  position: relative;
-  cursor: crosshair;
+.switcher button:hover { color: var(--eco-fg); }
+.switcher [aria-pressed="true"] { color: var(--eco-accent); background: var(--eco-surface3); }
+.amount { align-items: baseline; margin-top: 4px; flex-wrap: wrap; gap: 0 10px; }
+.amount strong {
+  font-size: clamp(34px, 8.2cqi, 48px);
+  font-weight: 705;
+  letter-spacing: -.045em;
+  line-height: 1.24;
+  color: var(--eco-fg);
 }
+.amount[data-long="true"] strong { font-size: clamp(22px, 6.4cqi, 38px); }
+.amount span { font-size: 17px; font-weight: 600; color: var(--eco-fg3); }
+.change { margin-top: 6px; font-size: 12px; color: var(--eco-fg3); font-weight: 510; gap: 6px; }
+.change strong { font-weight: 700; color: var(--eco-fg2); }
+.change strong[data-up="true"] { color: var(--eco-accent); }
+.flows { border-top: 1px solid var(--eco-line-soft); padding-top: 16px; }
+.flows h3 { font-size: 12px; font-weight: 580; color: var(--eco-fg3); margin: 0 0 11px; }
 
-.heroChart svg {
+.accounts { padding: 0 22px 15px; max-height: 376px; overflow-y: auto; scrollbar-width: thin; }
+.group + .group { border-top: 1px solid var(--eco-line-soft); }
+.groupButton {
+  padding: 18px 0;
   width: 100%;
-  height: 180px;
-  display: block;
-}
-
-/* Tooltip */
-.chartTooltip {
-  position: absolute;
-  top: 0;
-  transform: translateX(-50%);
-  background: var(--eco-surface);
-  border: 1px solid var(--eco-line);
-  border-radius: 10px;
-  padding: 8px 12px;
-  pointer-events: none;
-  z-index: 10;
-  box-shadow: 0 4px 16px oklch(0 0 0 / 0.15);
-  min-width: 120px;
-}
-
-.tooltipDate {
-  font-family: 'Geist Mono', monospace;
-  font-size: 10px;
+  background: none;
+  border: 0;
   color: var(--eco-fg3);
-  letter-spacing: 0.04em;
-  text-transform: lowercase;
-  margin-bottom: 6px;
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--eco-line-soft);
-}
-
-.tooltipRow {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 0;
-}
-
-.tooltipDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.tooltipCur {
-  font-family: 'Geist Mono', monospace;
-  font-size: 10px;
-  color: var(--eco-fg3);
-  letter-spacing: 0.04em;
-  min-width: 32px;
-}
-
-.tooltipVal {
-  font-family: 'Geist Mono', monospace;
   font-size: 12px;
-  font-weight: 500;
-  font-feature-settings: 'tnum';
-  color: var(--eco-fg);
-  margin-left: auto;
+  font-weight: 520;
 }
-
-/* Legend */
-.heroChartLegend {
-  display: flex;
-  gap: 14px;
-  margin-top: 10px;
-}
-
-.heroLegendItem {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: 'Geist Mono', monospace;
-  font-size: 10px;
-  color: var(--eco-fg3);
-  letter-spacing: 0.04em;
-}
-
-.heroLegendDot {
-  width: 10px;
-  height: 3px;
-  border-radius: 1.5px;
-}
-
-/* ═══════ FLOW CARD (income + expense per currency) ═══════ */
-.flowCard {
-  composes: card;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.flowDivider {
-  height: 1px;
-  background: var(--eco-line-soft);
-  margin: 4px 0;
-}
-
-.flowCurRow {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-/* Donut */
-.flowDonut {
-  width: 72px;
-  height: 72px;
-  flex-shrink: 0;
-  position: relative;
-}
-
-.flowDonut svg {
-  width: 100%;
-  height: 100%;
-}
-
-.flowDonutCenter {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.flowDonutIcon {
-  width: 22px;
-  height: 22px;
-  border-radius: 4px;
-  object-fit: cover;
-}
-
-.flowDonutCode {
-  font-family: 'Geist Mono', monospace;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--eco-fg3);
-}
-
-/* Values */
-.flowCurData {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.flowCurTitle {
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+.badge {
+  font-size: 12px;
   color: var(--eco-fg2);
-  text-transform: uppercase;
-  margin-bottom: 2px;
+  background: var(--eco-surface3);
+  border-radius: 7px;
+  padding: 6px 7px;
+  min-width: 48px;
+  font-weight: 720;
+  letter-spacing: .015em;
 }
-
-.flowCurLine {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-family: 'Geist Mono', monospace;
-  font-feature-settings: 'tnum';
-}
-
-.flowCurDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.flowCurLabel {
-  font-size: 11px;
-  color: var(--eco-fg3);
-  min-width: 52px;
-}
-
-.flowCurVal {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--eco-fg);
+.groupButton strong, .accountList strong {
   margin-left: auto;
+  color: var(--eco-fg);
+  font-size: 16px;
+  font-weight: 670;
 }
-
-.flowCurPct {
-  font-size: 10px;
-  color: var(--eco-fg4);
-  min-width: 28px;
-  text-align: right;
-}
-
-.flowNetPos { color: var(--eco-pos); }
-.flowNetNeg { color: var(--eco-neg); }
-
-/* ═══════ STAT CARD ═══════ */
-.statCard {
-  composes: card;
-  display: flex;
-  flex-direction: column;
-}
-
-.statNum {
-  font-size: 24px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
-  font-feature-settings: 'tnum';
-  font-family: 'Geist Mono', monospace;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.statCur {
-  font-size: 13px;
-  color: var(--eco-fg3);
-}
-
-.statNote {
-  color: var(--eco-fg3);
-  font-size: 11px;
-  font-family: 'Geist Mono', monospace;
-  margin-top: 8px;
-  letter-spacing: 0.02em;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.statBar {
-  margin-top: 12px;
-  height: 4px;
-  background: var(--eco-surface3);
-  border-radius: 2px;
-  overflow: hidden;
-}
-
-.statBarFill {
-  height: 100%;
-  background: var(--eco-accent);
-  border-radius: 2px;
-  transition: width 0.6s ease;
-}
-
-.statBarPos .statBarFill { background: var(--eco-pos); }
-.statBarNeg .statBarFill { background: var(--eco-neg); }
-
-.multiCur {
-  display: flex;
-  gap: 10px;
-  margin-top: 8px;
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  color: var(--eco-fg3);
-  flex-wrap: wrap;
-}
-
-/* ═══════ BALANCE CARD ═══════ */
-.balanceCard {
-  composes: card;
-  padding: 20px;
-}
-
-/* Fila intermedia: saldos de cuentas + "en que gastas". El widget de gastos
-   entra aqui sin tocar el resto del Dashboard. */
-.midGrid {
-  display: grid;
-  grid-template-columns: 1.6fr 1fr;
-  gap: 12px;
-  margin-bottom: 12px;
-  align-items: start;
-}
-
-.balanceCardLabel {
-  font-family: 'Geist Mono', monospace;
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  color: var(--eco-fg3);
-  text-transform: uppercase;
-  margin-bottom: 14px;
-}
-
-.balanceList {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.balanceCurGroup {
-  border-radius: 10px;
-  overflow: hidden;
-}
-
-.balanceCurRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 14px;
-  background: var(--eco-surface2);
-  cursor: pointer;
-  transition: background 0.1s;
-  border-radius: 10px;
-}
-
-.balanceCurGroup:has(.balanceAccList) .balanceCurRow {
-  border-radius: 10px 10px 0 0;
-}
-
-.balanceCurRow:hover {
-  background: var(--eco-surface3);
-}
-
-.balanceCurLeft {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.balanceCurIcon {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  object-fit: cover;
-  border: 1px solid var(--eco-line);
-}
-
-.balanceCurFallback {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  background: var(--eco-accent-weak);
+.groupButton:hover .badge, .groupButton[aria-expanded="true"] .badge {
   color: var(--eco-accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-family: 'Geist Mono', monospace;
-  font-size: 14px;
-  font-weight: 600;
+  background: var(--eco-accent-weak);
 }
-
-.balanceCurCode {
-  font-family: 'Geist Mono', monospace;
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  color: var(--eco-fg);
-}
-
-.balanceCurRight {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.balanceCurAmt {
-  font-family: 'Geist Mono', monospace;
-  font-size: 18px;
-  font-weight: 500;
-  font-feature-settings: 'tnum';
-  letter-spacing: -0.01em;
-  color: var(--eco-fg);
-}
-
-.balancePctPos {
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  color: var(--eco-pos);
-  padding: 2px 6px;
-  background: var(--eco-pos-soft);
-  border-radius: 5px;
-  white-space: nowrap;
-}
-
-.balancePctNeg {
-  composes: balancePctPos;
-  color: var(--eco-neg);
-  background: var(--eco-neg-soft);
-}
-
-.balanceChevron {
-  color: var(--eco-fg4);
-  font-size: 16px;
-  width: 16px;
-  text-align: center;
-  transition: transform 0.15s;
-}
-
-/* Expanded accounts */
-.balanceAccList {
+.groupButton[aria-expanded="true"] svg { transform: rotate(180deg); }
+.accountList { display: grid; margin: -3px 0 14px; }
+.accountList a {
   background: var(--eco-surface2);
-  border-top: 1px solid var(--eco-line-soft);
-  border-radius: 0 0 10px 10px;
-  padding: 4px 0;
-}
-
-.balanceAccRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 14px 8px 52px;
-  font-family: 'Geist Mono', monospace;
-  font-feature-settings: 'tnum';
-}
-
-.balanceAccName {
-  font-size: 12px;
+  border-bottom: 1px solid var(--eco-line-soft);
+  padding: 12px 14px;
+  font-size: 13px;
+  font-weight: 550;
   color: var(--eco-fg2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-right: 12px;
 }
+.accountList a:first-child { border-radius: 10px 10px 0 0; }
+.accountList a:last-child { border-bottom: none; border-radius: 0 0 10px 10px; }
+.accountList a:only-child { border-radius: 10px; }
+.accountList a:hover { background: var(--eco-surface3); }
+.accountList svg { flex-shrink: 0; color: var(--eco-fg3); }
+.accountList span { overflow-wrap: anywhere; }
+.accountList strong { font-size: 13px; color: inherit; font-weight: 620; }
+.accountList p { color: var(--eco-fg3); }
+.recent { overflow: hidden; padding-bottom: 3px; }
+.recent header { border-bottom: 1px solid var(--eco-line-soft); }
 
-.balanceAccAmt {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--eco-fg);
-  white-space: nowrap;
+.debts { padding: 0 22px 14px; }
+.debts > div { display: grid; grid-template-columns: minmax(54px, .6fr) repeat(2, 1fr); gap: 6px; }
+.debts > div:first-child { font-size: 12px; color: var(--eco-fg3); padding-bottom: 8px; }
+.debts > div + div { border-top: 1px solid var(--eco-line-soft); color: var(--eco-fg2); font-weight: 590; padding-block: 11px; }
+.debts span:not(:first-child) { text-align: right; }
+
+.notices { display: grid; gap: 8px; color: var(--eco-fg2); font-size: 13px; }
+.notices > div { padding: 8px 15px; background: var(--eco-surface); border-radius: 10px; }
+.notices > div > svg { flex-shrink: 0; }
+.notices a { margin-left: auto; white-space: nowrap; }
+.first { padding: 35px 18px; display: grid; justify-items: center; gap: 8px; text-align: center; color: var(--eco-fg3); }
+.first h2 { color: var(--eco-fg); margin: 5px 0 0; font-size: 18px; }
+.first p { margin: 0; }
+
+@container dashboard (max-width: 805px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .fullLabel { display: none; }
 }
-
-/* ═══════ LEDGER CARD ═══════ */
-.ledgerCard {
-  background: var(--eco-surface);
-  border: 1px solid var(--eco-line);
-  border-radius: 14px;
-  overflow: hidden;
+@container dashboard (max-width: 550px) {
+  .dashboard header p { display: none; }
+  .dashboard > header { gap: 6px; }
+  .dashboard > header button { padding-inline: 8px; gap: 5px; }
+  .dashboard > header button span { max-width: 26vw; text-overflow: ellipsis; overflow: hidden; }
+  .dashboard > header button svg:last-child { display: none; }
+  .grid { gap: 14px; }
+  .balance { padding: 14px 15px 16px; }
+  .balanceHead { gap: 5px; }
+  .balanceHead h2 { font-size: 13px; }
+  .switcher button { padding-inline: 10px; font-size: 11px; height: 32px; }
+  .amount { margin-top: 7px; }
+  .amount span { font-size: 14px; }
+  .change { margin-top: 3px; }
+  .flows { padding-top: 12px; }
+  .flows h3 { font-size: 11px; margin-bottom: 8px; }
+  .accounts { padding: 0 15px 6px; }
+  .groupButton { padding: 12px 0; }
+  .groupButton strong { font-size: 15px; }
+  .group:first-child .groupButton { padding-top: 4px; }
+  .accountList { margin: 0 0 12px; }
+  .accountList a { min-height: 42px; padding: 10px 12px; }
+  .debts { padding: 0 15px 8px; font-size: 13px; }
+  .notices { font-size: 12px; }
+  .notices > div { padding: 8px 10px; }
 }
-
-.ledgerHead {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 20px;
-  border-bottom: 1px solid var(--eco-line-soft);
-}
-
-.ledgerTitle {
-  font-size: 15px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  margin: 0;
-}
-
-.ledgerCount {
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  color: var(--eco-fg3);
-  letter-spacing: 0.04em;
-  padding: 2px 8px;
-  background: var(--eco-surface2);
-  border-radius: 6px;
-}
-
-/* Segmented filter */
-.seg {
-  display: inline-flex;
-  background: var(--eco-surface2);
-  border: 1px solid var(--eco-line);
-  border-radius: 8px;
-  padding: 2px;
-  margin-left: auto;
-}
-
-.segBtn {
-  padding: 5px 12px;
-  border-radius: 6px;
-  font-size: 12px;
-  color: var(--eco-fg3);
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  font-family: inherit;
-  transition: all 0.12s;
-}
-
-.segBtnOn {
-  composes: segBtn;
-  background: var(--eco-surface);
-  color: var(--eco-fg);
-  box-shadow: var(--eco-shadow1);
-}
-
-.segMini {
-  font-family: 'Geist Mono', monospace;
-  font-size: 10px;
-  color: var(--eco-fg4);
-}
-
-.segBtnOn .segMini { color: var(--eco-fg3); }
-
-/* ═══════ LEDGER GRID ═══════ */
-.ledgerGrid {
-  display: grid;
-  grid-template-columns:
-    92px
-    36px
-    minmax(0, 1fr)
-    120px
-    120px
-    130px;
-  font-size: 13px;
-  align-items: center;
-}
-
-.hdr {
-  font-family: 'Geist Mono', monospace;
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  color: var(--eco-fg4);
-  text-transform: uppercase;
-  padding: 8px 8px;
-  border-bottom: 1px solid var(--eco-line-soft);
-  background: var(--eco-surface2);
-}
-
-.hdrRight {
-  composes: hdr;
-  text-align: right;
-}
-
-.hdrCenter {
-  composes: hdr;
-  text-align: center;
-}
-
-/* Day group header */
-.dayHeader {
-  grid-column: 1 / -1;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 14px 20px 8px;
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  letter-spacing: 0.10em;
-  text-transform: uppercase;
-  color: var(--eco-fg3);
-  border-bottom: 1px dashed var(--eco-line-soft);
-}
-
-.dayTotal {
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  color: var(--eco-fg3);
-  letter-spacing: 0.02em;
-}
-.dayTotalPos { color: var(--eco-pos); }
-.dayTotalNeg { color: var(--eco-neg); }
-
-/* ═══════ LEDGER ROW ═══════ */
-.row {
-  display: contents;
-  cursor: pointer;
-}
-
-.row > div {
-  padding: 10px 8px;
-  border-bottom: 1px solid var(--eco-line-soft);
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-  background: transparent;
-  transition: background 0.08s;
-}
-
-.row:hover > div { background: var(--eco-surface2); }
-
-.cDate {
-  color: var(--eco-fg3);
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  letter-spacing: 0.02em;
-  padding-left: 20px;
-}
-
-.cType { justify-content: center; }
-
-.typeDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-.typeDotInc { background: var(--eco-pos); box-shadow: 0 0 0 3px var(--eco-pos-soft); }
-.typeDotExp { background: var(--eco-neg); box-shadow: 0 0 0 3px var(--eco-neg-soft); }
-.typeDotTr { background: var(--eco-accent); box-shadow: 0 0 0 3px var(--eco-accent-soft); }
-.typeDotFx { background: var(--eco-fx); box-shadow: 0 0 0 3px var(--eco-fx-soft); }
-
-.cDesc {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  overflow: hidden;
-  min-width: 0;
-}
-
-.descTitle {
-  font-size: 13px;
-  font-weight: 450;
-  color: var(--eco-fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
-}
-
-.descSub {
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  color: var(--eco-fg3);
-  letter-spacing: 0.02em;
-}
-
-.cCat, .cAcc { min-width: 0; }
-
-.catChip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  background: var(--eco-surface2);
-  border: 1px solid var(--eco-line);
-  border-radius: 6px;
-  font-size: 11px;
-  color: var(--eco-fg2);
-  font-family: 'Geist Mono', monospace;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.catSq {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  flex-shrink: 0;
-}
-
-.cAmt {
-  justify-content: flex-end;
-  font-family: 'Geist Mono', monospace;
-  font-weight: 500;
-  font-feature-settings: 'tnum';
-  font-size: 14px;
-  letter-spacing: -0.005em;
-}
-
-.amtPos { color: var(--eco-pos); }
-.amtNeg { color: var(--eco-fg); }
-.amtNeu { color: var(--eco-fg2); }
-.amtCur { color: var(--eco-fg4); font-size: 11px; margin-right: 2px; }
-.amtCurSuffix { color: var(--eco-fg4); font-size: 10px; margin-left: 3px; font-weight: 400; }
-
-/* ═══════ LEDGER FOOTER ═══════ */
-.ledgerFoot {
-  padding: 14px 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-top: 1px solid var(--eco-line-soft);
-  background: var(--eco-surface);
-}
-
-.ledgerFootCount {
-  color: var(--eco-fg3);
-  font-size: 12px;
-  font-family: 'Geist Mono', monospace;
-}
-
-/* ═══════ LOADING / EMPTY ═══════ */
-.loading {
-  display: flex;
-  justify-content: center;
-  padding-top: 120px;
-}
-
-.emptyState {
-  text-align: center;
-  padding: 40px;
-  color: var(--eco-fg3);
-  font-size: 14px;
-}
-
-/* ═══════ MOBILE CARD ═══════ */
-.mobileCard {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--eco-line-soft);
-  cursor: pointer;
-  transition: background 0.08s;
-}
-
-.mobileCard:hover { background: var(--eco-surface2); }
-.mobileCard:last-child { border-bottom: 0; }
-
-.mobileCardLeft {
-  flex: 1;
-  min-width: 0;
-}
-
-.mobileCardDesc {
-  font-size: 14px;
-  font-weight: 450;
-  color: var(--eco-fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mobileCardSub {
-  font-family: 'Geist Mono', monospace;
-  font-size: 11px;
-  color: var(--eco-fg3);
-  margin-top: 2px;
-}
-
-.mobileCardAmt {
-  font-family: 'Geist Mono', monospace;
-  font-weight: 500;
-  font-feature-settings: 'tnum';
-  font-size: 16px;
-  flex-shrink: 0;
-}
-
-/* ═══════ RESPONSIVE ═══════ */
-@media (max-width: 900px) {
-  .midGrid {
-    grid-template-columns: 1fr;
-  }
-
-  .pageHead {
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .heroGrid {
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-  }
-
-  .heroCard { grid-column: span 2; }
-  .flowCard { grid-column: span 2; }
-
-  .heroNum { font-size: 32px; }
-
-  .ledgerGrid {
-    display: none;
-  }
-
-  .ledgerHead {
-    padding: 12px 16px;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .seg { margin-left: 0; }
-}
-
-/* ═══════ EN LA MONEDA DE ESTADISTICAS ═══════ */
-.reportGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.reportNum {
-  font-family: 'Geist Mono', monospace;
-  font-variant-numeric: tabular-nums;
-  font-size: 22px;
-  font-weight: 500;
-  color: var(--eco-fg);
-}
-
-.reportSub {
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--eco-fg3);
+@container dashboard (max-width: 325px) {
+  .dashboard h1 { font-size: 22px; }
+  .dashboard header h2 { font-size: 14px; }
+  .dashboard > header button span { max-width: 23vw; }
+  .switcher button { padding-inline: 7px; }
+  .count { display: none; }
+  .debts { font-size: 12px; }
 }

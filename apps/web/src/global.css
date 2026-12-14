@@ -1,102 +1,50 @@
-/* ═══════ Dracula / Alucard — Global Tokens ═══════
-   Oscuro = Dracula Classic, claro = Alucard Classic (spec oficial:
-   https://draculatheme.com/spec). Fondos y acentos son los hex del spec; los
-   grises de texto intermedios (fg2..fg4) se interpolan entre Foreground y
-   Comment para mantener contraste legible. */
-:root {
-  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
-
-  /* Acento: Purple */
-  --eco-accent: #bd93f9;
-  --eco-accent-soft: rgb(189 147 249 / 0.16);
-  --eco-accent-weak: rgb(189 147 249 / 0.08);
-  --eco-accent-ink: #282a36;
-
-  /* Fondos: Background Dark / Background / Light / Lighter / Selection */
-  --eco-bg: #21222c;
-  --eco-surface: #282a36;
-  --eco-surface2: #343746;
-  --eco-surface3: #424450;
-  --eco-line: #44475a;
-  --eco-line-soft: #353747;
-
-  /* Texto: Foreground -> Comment */
-  --eco-fg: #f8f8f2;
-  --eco-fg2: #cfcfde;
-  --eco-fg3: #9aa3cc;
-  --eco-fg4: #6272a4;
-
-  /* Semantica: Green / Red / Cyan */
-  --eco-pos: #50fa7b;
-  --eco-pos-soft: rgb(80 250 123 / 0.14);
-  --eco-neg: #ff5555;
-  --eco-neg-soft: rgb(255 85 85 / 0.14);
-  --eco-fx: #8be9fd;
-  --eco-fx-soft: rgb(139 233 253 / 0.16);
-
-  /* Elevation */
-  --eco-shadow1: 0 1px 0 rgb(25 26 33 / 0.6), 0 2px 4px rgb(0 0 0 / 0.3);
-  --eco-shadow2: 0 2px 0 rgb(25 26 33 / 0.6), 0 8px 20px rgb(0 0 0 / 0.35);
-
-
-  /* Rampa categorica para graficos: los acentos Dracula ordenados para que
-     vecinos no se parezcan; cat-8 es el neutro (Comment) del bucket "Otros". */
-  --eco-cat-1: #bd93f9;
-  --eco-cat-2: #8be9fd;
-  --eco-cat-3: #ffb86c;
-  --eco-cat-4: #ff79c6;
-  --eco-cat-5: #50fa7b;
-  --eco-cat-6: #f1fa8c;
-  --eco-cat-7: #ff5555;
-  --eco-cat-8: #6272a4;
-  /* Radii */
-  --eco-radius: 14px;
-  --eco-radius-sm: 10px;
+@font-face {
+  font-family: Manrope;
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url('/fonts/manrope.ttf') format('truetype');
 }
 
-/* ═══════ Light Theme Overrides (Alucard) ═══════ */
-[data-theme="light"] {
-  --eco-accent: #644ac9;
-  --eco-accent-soft: rgb(100 74 201 / 0.12);
-  --eco-accent-weak: rgb(100 74 201 / 0.06);
-  --eco-accent-ink: #fffbeb;
+/* Los colores base se comparten con Ant Design y los gráficos en theme/palette.ts. */
+:root {
+  color-scheme: dark;
+  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --eco-accent-soft: color-mix(in srgb, var(--eco-accent) 16%, transparent);
+  --eco-accent-weak: color-mix(in srgb, var(--eco-accent) 9%, transparent);
+  --eco-pos-soft: var(--eco-accent-soft);
+  --eco-neg-soft: color-mix(in srgb, var(--eco-neg) 10%, transparent);
+  --eco-fx-soft: color-mix(in srgb, var(--eco-fx) 12%, transparent);
+  --eco-shadow1: 0 1px 3px rgb(0 0 0 / 0.14);
+  --eco-shadow2: 0 12px 36px rgb(0 0 0 / 0.2);
+  --eco-radius: 16px;
+  --eco-radius-sm: 9px;
+}
 
-  /* Fondos: Lighter / Background / Floating / Light / Dark */
-  --eco-bg: #ece9df;
-  --eco-surface: #fffbeb;
-  --eco-surface2: #efeddc;
-  --eco-surface3: #dedccf;
-  --eco-line: #ceccc0;
-  --eco-line-soft: #dedccf;
+:root[data-theme="light"] { color-scheme: light; }
 
-  /* Texto: Foreground -> Comment */
-  --eco-fg: #1f1f1f;
-  --eco-fg2: #3d3a2e;
-  --eco-fg3: #6c664b;
-  --eco-fg4: #8e8869;
+html, body {
+  margin: 0;
+  color: var(--eco-fg);
+  background: var(--eco-bg);
+  font-family: Manrope, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
 
-  /* Semantica */
-  --eco-pos: #14710a;
-  --eco-pos-soft: rgb(20 113 10 / 0.10);
-  --eco-neg: #cb3a2a;
-  --eco-neg-soft: rgb(203 58 42 / 0.10);
-  --eco-fx: #036a96;
-  --eco-fx-soft: rgb(3 106 150 / 0.10);
+*, *::before, *::after { box-sizing: border-box; }
+button, input, select, textarea { font: inherit; }
+button, input { accent-color: var(--eco-accent); }
+button:enabled { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--eco-accent); outline-offset: 2px; }
+::selection { background: var(--eco-accent); color: var(--eco-accent-ink); }
 
-  /* Elevation — softer shadows for light mode */
-  --eco-shadow1: 0 1px 2px rgb(31 31 31 / 0.06), 0 1px 3px rgb(31 31 31 / 0.08);
-  --eco-shadow2: 0 2px 4px rgb(31 31 31 / 0.06), 0 8px 16px rgb(31 31 31 / 0.08);
-
-  /* Rampa categorica: los mismos acentos en su version Alucard */
-  --eco-cat-1: #644ac9;
-  --eco-cat-2: #036a96;
-  --eco-cat-3: #a34d14;
-  --eco-cat-4: #a3144d;
-  --eco-cat-5: #14710a;
-  --eco-cat-6: #846e15;
-  --eco-cat-7: #cb3a2a;
-  --eco-cat-8: #6c664b;
-
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* ═══════ Ant Design — Overrides ═══════ */
@@ -130,6 +78,7 @@
 
 .ant-modal .ant-modal-footer {
   border-top: 1px solid var(--eco-line-soft) !important;
+  padding-top: 14px;
 }
 
 .ant-modal-mask {
@@ -162,10 +111,8 @@
 /* Form labels & inputs */
 .ant-form-item .ant-form-item-label > label {
   color: var(--eco-fg2) !important;
-  font-family: 'Geist Mono', monospace !important;
-  font-size: 11px !important;
-  letter-spacing: 0.06em !important;
-  text-transform: uppercase !important;
+  font-size: 13px !important;
+  font-weight: 600;
 }
 
 .ant-input,
@@ -349,15 +296,15 @@ textarea.ant-input {
 }
 
 /* Buttons */
-.ant-btn-primary {
+.ant-btn-primary:not(.ant-btn-dangerous):not(:disabled) {
   background: var(--eco-accent) !important;
   border-color: var(--eco-accent) !important;
   color: var(--eco-accent-ink) !important;
-  font-weight: 500 !important;
+  font-weight: 700 !important;
   border-radius: 8px !important;
 }
 
-.ant-btn-primary:hover {
+.ant-btn-primary:enabled:hover {
   opacity: 0.9 !important;
 }
 
@@ -374,7 +321,8 @@ textarea.ant-input {
 }
 
 .ant-btn-dangerous {
-  color: var(--eco-neg) !important;
+  background: var(--eco-surface2) !important;
+  color: var(--eco-fg) !important;
   border-color: color-mix(in oklab, var(--eco-neg) 40%, transparent) !important;
 }
 

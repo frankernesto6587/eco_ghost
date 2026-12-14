@@ -1,11 +1,7 @@
 import { useMemo } from 'react';
-import { useSyncExternalStore } from 'react';
-import {
-  EcoChartTokens,
-  MONO_FONT,
-  getEcoChartTokens,
-  subscribeEcoChartTokens,
-} from '@/lib/chartTheme';
+import { type EcoChartTokens, MONO_FONT } from '@/lib/chartTheme';
+import { useUIStore } from '@/store/ui.store';
+import { palette } from '@/theme/palette';
 
 export interface EcoChartTheme {
   tokens: EcoChartTokens;
@@ -13,18 +9,8 @@ export interface EcoChartTheme {
   base: Record<string, unknown>;
 }
 
-/**
- * Tema Dracula/Alucard para los graficos, reactivo al cambio de light/dark.
- *
- * Usa useSyncExternalStore en lugar de useEffect a proposito: ver la nota de
- * orden de efectos en lib/chartTheme.ts.
- */
 export function useEcoChartTheme(): EcoChartTheme {
-  const tokens = useSyncExternalStore(
-    subscribeEcoChartTokens,
-    getEcoChartTokens,
-    getEcoChartTokens,
-  );
+  const tokens = useUIStore((s) => palette(s.isDark));
 
   return useMemo(
     () => ({

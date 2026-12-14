@@ -26,6 +26,7 @@ import { categoriesService } from '@/services/categories.service';
 import type { Category, CreateCategoryDto } from '@/services/categories.service';
 import { usePermissions } from '@/hooks/usePermissions';
 import CategoryIcon, { ICON_MAP } from '@/components/common/CategoryIcon';
+import { emerald } from '@/theme/palette';
 import css from './Categories.module.css';
 
 const iconKeys = Object.keys(ICON_MAP);
@@ -64,12 +65,6 @@ const KIND_OPTIONS = [
 function apiMessage(e: unknown): string | undefined {
   const m = (e as { response?: { data?: { message?: string | string[] } } }).response?.data?.message;
   return Array.isArray(m) ? m[0] : m;
-}
-
-/** Lighten a hex color to create a soft background */
-function colorToBg(hex: string | null | undefined): string {
-  if (!hex) return 'var(--eco-accent-weak)';
-  return `color-mix(in oklab, ${hex} 18%, var(--eco-surface))`;
 }
 
 export default function CategoriesPage() {
@@ -163,7 +158,7 @@ export default function CategoriesPage() {
       form.setFieldsValue({
         name: category.name,
         icon: category.icon ?? '',
-        color: category.color ?? '#bd93f9',
+        color: category.color ?? emerald,
         parentId: category.parentId ?? undefined,
         isAdjustment: category.isAdjustment ?? false,
         kind: category.kind,
@@ -187,8 +182,8 @@ export default function CategoriesPage() {
         typeof values.color === 'string'
           ? values.color
           : typeof values.color === 'object' && values.color !== null
-            ? (values.color as { toHexString?: () => string }).toHexString?.() ?? '#bd93f9'
-            : '#bd93f9';
+            ? (values.color as { toHexString?: () => string }).toHexString?.() ?? emerald
+            : emerald;
 
       const payload: CreateCategoryDto = {
         name: values.name,
@@ -286,20 +281,11 @@ export default function CategoriesPage() {
                         className={css.catGroupHead}
                         onClick={() => toggleGroup(parent.id)}
                       >
-                        <div
-                          className={css.catIcon}
-                          style={{
-                            '--cat-color': colorToBg(parent.color),
-                            '--cat-fg': parent.color ?? undefined,
-                          } as React.CSSProperties}
-                        >
+                        <div className={css.catIcon}>
                           {parent.icon ? (
                             <CategoryIcon name={parent.icon} />
                           ) : (
-                            <span
-                              className={css.catDot}
-                              style={{ backgroundColor: parent.color ?? 'var(--eco-fg4)' }}
-                            />
+                            <span className={css.catDot} />
                           )}
                         </div>
 
@@ -362,20 +348,11 @@ export default function CategoriesPage() {
                           {childCount > 0 ? (
                             parent.children!.map((child) => (
                               <div key={child.id} className={css.catChild}>
-                                <div
-                                  className={css.catChildIcon}
-                                  style={{
-                                    '--cat-color': colorToBg(child.color),
-                                    '--cat-fg': child.color ?? undefined,
-                                  } as React.CSSProperties}
-                                >
+                                <div className={css.catChildIcon}>
                                   {child.icon ? (
                                     <CategoryIcon name={child.icon} />
                                   ) : (
-                                    <span
-                                      className={css.catChildDot}
-                                      style={{ backgroundColor: child.color ?? 'var(--eco-fg4)' }}
-                                    />
+                                    <span className={css.catChildDot} />
                                   )}
                                 </div>
 
@@ -488,7 +465,7 @@ export default function CategoriesPage() {
             </Form.Item>
           )}
 
-          <Form.Item name="color" label={t('categories.color')} initialValue="#bd93f9">
+          <Form.Item name="color" label={t('categories.color')} initialValue={emerald}>
             <ColorPicker format="hex" />
           </Form.Item>
 

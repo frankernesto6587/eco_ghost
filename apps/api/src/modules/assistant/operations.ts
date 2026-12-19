@@ -3,6 +3,7 @@ import { dayKey } from '../../common/date-range.util';
 import { object, valid } from './configuration';
 import { reviewExpenseConcept } from './expense-concept';
 import { checkCurrencyEvidence } from './currency-evidence';
+import { ReadTool, toolIds } from './read-catalog';
 
 export const labels = {
   kind: 'Operación',
@@ -48,6 +49,7 @@ export function emptyOperation(): Operation {
 export type Interpretation = {
   intent: 'NEW' | 'CHANGE' | 'ANSWER' | 'AMBIGUOUS' | 'READ';
   reads?: string[];
+  toolPlans?: ReadTool[][];
   operations: { target: number; operation: Operation }[];
 };
 export const normalize = (s: string) =>
@@ -172,7 +174,13 @@ const strict = (properties: Record<string, unknown>) => ({
 const intents = ['NEW', 'CHANGE', 'ANSWER', 'AMBIGUOUS'] as const;
 export const schema = strict({
   intent: { type: 'string', enum: [...intents, 'READ'] },
-  reads: { type: 'array', items: { type: 'string' } },
+  reads: {
+    type: 'array',
+    items: strict({
+      quote: { type: 'string' },
+      tools: { type: 'array', items: { type: 'string', enum: toolIds } },
+    }),
+  },
   operations: {
     type: 'array',
     items: strict({

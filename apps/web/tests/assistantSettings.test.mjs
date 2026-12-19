@@ -13,6 +13,7 @@ after(() => vite.close());
 
 const {
   alertDestinations, aliasesRecord, assistantAccess, assistantConfig, assistantNumber, canManageRoutes, routeMode, routeName,
+  assistantMetric, proposalTexts,
 } = await vite.ssrLoadModule('/src/lib/assistantSettings.ts');
 const { assistantService } = await vite.ssrLoadModule('/src/services/assistant.service.ts');
 const { api } = await vite.ssrLoadModule('/src/services/api.ts');
@@ -29,6 +30,32 @@ const settings = {
   personal: { consent: false, compact: false, aliases: {} },
   models: [{ id: 'voz', stage: 'speech' }, { id: 'texto', stage: 'interpret' }],
 };
+
+test('las métricas distinguen dudas, respuestas parciales, resultados y reutilización de consultas', () => {
+  for (const [event, label] of [
+    ['CLARIFY', 'Requiere aclaración'], ['PARTIAL', 'Respuesta parcial'], ['RESOLVED', 'Resuelta'],
+    ['UNRESOLVED', 'Sin resolver'], ['REUSED', 'Consulta reutilizada'],
+  ]) {
+    assert.deepEqual(assistantMetric('query', event), { kind: 'Consulta', event: label });
+  }
+  assert.deepEqual(assistantMetric('memory', 'REUSED'), { kind: 'Memoria', event: 'Consulta reutilizada' });
+  assert.deepEqual(assistantMetric('market_spend', 'PARTIAL'), { kind: 'Gasto convertido', event: 'Respuesta parcial' });
+  assert.deepEqual(assistantMetric('nuevo', 'OTRO'), { kind: 'nuevo', event: 'OTRO' });
+});
+
+test('preparar borradores conserva el texto y admite propuestas previas sin especificación de herramienta', () => {
+  const proposal = { prompt: 'Preparar una revisión', skillDraft: '# Prueba\nVerificar límites' };
+  const prior = [
+    { label: 'Borrador de skill', value: proposal.skillDraft },
+    { label: 'Instrucciones para Codex', value: proposal.prompt },
+  ];
+  assert.deepEqual(proposalTexts(proposal), prior);
+  assert.deepEqual(proposalTexts({ ...proposal, toolDraft: '  ' }), prior);
+  const toolDraft = 'Consulta de saldos\nSolo lectura\nEntrada <período>';
+  assert.deepEqual(proposalTexts({ ...proposal, toolDraft }), [
+    { label: 'Especificación de herramienta de solo lectura', value: toolDraft }, ...prior,
+  ]);
+});
 
 test('solo el propietario con autorización actual puede cambiar el modo de un grupo o tema', () => {
   assert.ok(canManageRoutes('OWNER', true));

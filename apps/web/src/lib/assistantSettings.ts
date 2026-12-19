@@ -21,6 +21,38 @@ export function canManageRoutes(role: string, admin: boolean) {
   return role === 'OWNER' && admin === true;
 }
 
+const events = new Map<string, string>([
+  ['CLARIFY', 'Requiere aclaración'], ['PARTIAL', 'Respuesta parcial'], ['RESOLVED', 'Resuelta'],
+  ['UNRESOLVED', 'Sin resolver'], ['REUSED', 'Consulta reutilizada'], ['FAILED', 'Error'],
+  ['EXTRACTED', 'Datos extraídos'], ['CORRECTED', 'Corrección'], ['ACCEPTED', 'Aceptada'],
+  ['DECLINED', 'Rechazada'], ['SLOW', 'Respuesta lenta'], ['LIMIT', 'Límite alcanzado'],
+  ['INVALID', 'Respuesta inválida'], ['UNAVAILABLE', 'Servicio no disponible'],
+  ['FALSE_POSITIVE', 'Falso positivo'], ['POSITIVE', 'Valoración positiva'], ['NEGATIVE', 'Valoración negativa'],
+]);
+const kinds = new Map<string, string>([
+  ['query', 'Consulta'], ['simulation', 'Simulación'], ['inspection', 'Análisis'], ['feedback', 'Valoración'],
+  ['alert', 'Alerta'], ['extract', 'Interpretación'], ['memory', 'Memoria'], ['market_spend', 'Gasto convertido'],
+]);
+
+export function assistantMetric(kind: string, event: string) {
+  return { kind: kinds.get(kind) ?? kind, event: events.get(event) ?? event };
+}
+
+export interface CodexDrafts {
+  prompt: string;
+  skillDraft: string;
+  toolDraft?: string;
+}
+
+export function proposalTexts({ prompt, skillDraft, toolDraft }: CodexDrafts) {
+  return [
+    { label: 'Especificación de herramienta de solo lectura', value: toolDraft },
+    { label: 'Borrador de skill', value: skillDraft },
+    { label: 'Instrucciones para Codex', value: prompt },
+  ].filter((part): part is { label: string; value: string } =>
+    typeof part.value === 'string' && !!part.value.trim());
+}
+
 export type TelegramLink = boolean | 'loading' | 'error';
 
 function accessBarrier(data: AssistantSettingsData, userId: string, linked: TelegramLink) {

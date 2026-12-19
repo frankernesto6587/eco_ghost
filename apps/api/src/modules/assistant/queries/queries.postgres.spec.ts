@@ -7,6 +7,7 @@ import { ApprovalsService } from '../../approvals/approvals.service';
 import { AuditService } from '../../audit/audit.service';
 import { BudgetsService } from '../../budgets/budgets.service';
 import { DebtsService } from '../../debts/debts.service';
+import { unseal } from '../../telegram/telegram-crypto';
 import { TelegramNotificationsService } from '../../telegram/telegram-notifications.service';
 import { TransactionsService } from '../../transactions/transactions.service';
 import { ValuationService } from '../../valuation/valuation.service';
@@ -248,6 +249,219 @@ suite('Consultas privadas con PostgreSQL',()=>{
     expect(many).toContain('varias compras');
     expect(many).not.toContain('1250.00');
     expect(await run('¿Y cada una?')).toContain('Repite el nombre');
+  });
+  it('consolida a mercado como Analítica, con tasas propias, filtros, meses completos y sin escribir la valoración',async()=>{
+    const peer=await db.user.create({data:{name:'Carlos',email:randomUUID()+'@example.invalid'}});
+    const org=await db.organization.create({data:{
+      name:'Mercado QA',slug:randomUUID(),reportCurrency:'EUR',valuationEnabled:false,
+      members:{create:[{userId,role:'OWNER',joinedAt:reference},{userId:peer.id,role:'ACCOUNTANT',joinedAt:reference}]},
+      assistantRoutes:{create:{chatId,threadId:42}}, assistantSettings:{create:{...defaults,enabled:true}},
+    }});
+    try {
+      const where={orgId:org.id};
+      const settings=await db.assistantSettings.findUniqueOrThrow({where});
+      await db.assistantPreference.create({data:{...where,userId,consentAt:reference,
+        consentScope:await config.consentScope(org.id,settings)}});
+      const actor=(await config.access({chatId,threadId:42,telegramId}))!;
+      const ask=(s:string)=>service.ask(actor,s,{stateless:true});
+      const caja=await db.account.create({data:{...where,name:'Caja',currency:'MN',type:'CASH',isActive:false}});
+      const bank=await db.account.create({data:{...where,name:'Banco',currency:'USD',type:'CASH'}});
+      const eur=await db.account.create({data:{...where,name:'Euros',currency:'EUR',type:'CASH'}});
+      const gym=await db.category.create({data:{...where,name:'Gimnasio'}});
+      const adjustment=await db.category.create({data:{...where,name:'Corrección',isAdjustment:true}});
+      const debt=await db.debt.create({data:{...where,type:'PAYABLE',personName:'Lucía',description:'Prueba',currency:'USD',totalAmount:5000}});
+      const {from,to}=resolveRange(last.from,last.to);
+      await db.rateOverride.createMany({data:[
+        {...where,day:last.from,currency:'USD',mnPerUnit:400},
+        {...where,day:last.from,currency:'EUR',mnPerUnit:500},
+        {...where,day:last.to,currency:'USD',mnPerUnit:500},
+        {orgId,day:last.from,currency:'USD',mnPerUnit:250},
+      ]});
+      const base={...where,createdBy:userId,accountId:caja.id,type:'EXPENSE' as const,
+        description:'Prueba',date:parseEntryDate(last.from),status:'APPROVED' as const};
+      const dollar={...base,accountId:bank.id,amount:100};
+      await db.transaction.createMany({data:[
+        {...base,date:from,type:'INCOME',amount:100000},
+        {...base,amount:40000,categoryId:gym.id},
+        {...base,amount:200},{...base,amount:200}, // 0,005 USD en cada gasto se redondea a 0,01.
+        {...base,date:new Date(+to-1),amount:50000},
+        {...base,accountId:eur.id,amount:100},
+        {...dollar,createdBy:peer.id,date:from},
+        {...dollar,amount:200,date:to},
+        {...dollar,date:new Date(+from-1)},
+        {...dollar,status:'PENDING'},{...dollar,status:'REJECTED'},{...dollar,deletedAt:reference},
+        {...dollar,categoryId:adjustment.id},{...dollar,debtId:debt.id},
+      ]});
+      const ledger=()=>Promise.all([
+        db.organization.findUniqueOrThrow({where:{id:org.id}}),
+        db.transaction.findMany({where,orderBy:{id:'asc'}}),
+        db.fxLot.findMany({where,orderBy:{id:'asc'}}),
+        db.fxAllocation.findMany({where,orderBy:{id:'asc'}}),
+      ]);
+      const initial=await ledger();
+      const question='¿Cuánto gasté el mes pasado en total en dólares, teniendo en cuenta lo que gasté en moneda nacional con las tasas de cambio?';
+      const text=await ask(question);
+      expect(text).toContain('Organización');
+      expect(text).toContain('Gastos · 4.27 USD');
+      expect(text).toContain('904.00 MN → 2.02 USD');
+      expect(text).toContain('1.00 EUR → 1.25 USD');
+      expect(text).toContain('1.00 USD (directo)');
+      expect(text).toContain('Cobertura 6 de 6');
+      expect(await ask('gastos en la cuenta Caja convertidos a USD el mes pasado')).toContain('Gastos · 2.02 USD');
+      expect(await ask('gastos de gimnasio convertidos a USD el mes pasado')).toContain('Gastos · 1.00 USD');
+      expect(await ask('¿Cuánto gasté en MN convertido a USD el mes pasado?')).toContain('Gastos · 2.02 USD');
+      const own=await ask('mis gastos convertidos a USD el mes pasado');
+      expect(own).toContain('Registrados por ti');
+      expect(own).toContain('Gastos · 3.27 USD');
+      expect(await ask('¿Cuánto gasté el mes pasado en dólares?')).toContain('USD · Gastos 1.00');
+      expect(await ask('Compara los gastos convertidos a USD este mes con el mes pasado')).toContain('Variación en USD · -2.27');
+      expect(await ledger()).toEqual(initial);
+      expect(writes).not.toHaveBeenCalled();
+
+      // Solo la consulta de referencia de Analítica crea lotes en la base de prueba.
+      await db.organization.update({where:{id:org.id},data:{valuationEnabled:true,reportCurrency:'USD'}});
+      const analytics=new AnalyticsService(db,new ValuationService(db));
+      const result=await analytics.getSummary(org.id,{currency:'USD',basis:'REPORT',...last});
+      expect(result.totals.expense).toBe(427);
+      const valued=await ledger();
+      expect(await ask(question)).toEqual(text);
+      expect(await ledger()).toEqual(valued);
+      await db.orgMember.updateMany({where:{...where,userId},data:{role:'VIEWER'}});
+      await expect(ask(question)).rejects.toThrow(ForbiddenException);
+    } finally {
+      await db.rateOverride.deleteMany({where:{orgId,day:last.from,currency:'USD'}});
+      await db.organization.delete({where:{id:org.id}});
+      await db.user.delete({where:{id:peer.id}});
+    }
+  });
+  describe('memoria voluntaria de consultas',()=>{
+    const question='¿Cuánto gasté en ocio este mes?';
+    const ids:string[]=[];
+    let owner:Access;
+    let routeId:string;
+    let messageId=7000;
+    const input=async(actor:Access=owner)=>{
+      const row=await db.assistantInput.create({data:{
+        ...scope(actor),messageId:++messageId,expiresAt:new Date(Date.now()+3600000),state:'DONE',
+      }});
+      ids.push(row.id);
+      return row;
+    };
+    const answer=async(text=question,actor:Access=owner)=>
+      service.answer(actor,text,{directInput:(await input(actor)).id});
+    const recall=async(text:string,actor:Access=owner)=>service.recall(actor,await input(actor),text);
+    beforeEach(async()=>{
+      jest.setSystemTime(reference);
+      owner=(await config.access({chatId,threadId:37,telegramId}))!;
+      routeId=(await db.assistantRoute.findUniqueOrThrow({where:{chatId_threadId:{chatId,threadId:37}}})).id;
+    });
+    afterEach(async()=>{
+      jest.setSystemTime(reference);
+      await db.assistantQueryMemory.deleteMany({where:{orgId,routeId}});
+      await db.assistantContext.deleteMany({where:{orgId,chatId,threadId:37}});
+      await db.assistantInput.deleteMany({where:{id:{in:ids.splice(0)}}});
+    });
+    it('guarda solo la receta cifrada, vuelve a consultar y cambia de mes incluso al expirar el contexto',async()=>{
+      const key={orgId,userId,routeId};
+      const original=await answer();
+      expect(original).toMatchObject({status:'RESOLVED',text:expect.stringContaining('MN · Gastos 35.00')});
+      expect(await db.assistantQueryMemory.count({where:key})).toBe(0);
+      expect(await recall('/guardar mensual')).toMatchObject({status:'RESOLVED'});
+      const row=await db.assistantQueryMemory.findUniqueOrThrow({where:{orgId_userId_routeId:key}});
+      expect(row.definitions).toMatch(/^v1\.data\./);
+      expect(row.definitions).not.toMatch(/mensual|gastos de ocio/i);
+      const contents=unseal(row.definitions);
+      expect(contents).toMatchObject({saved:[{name:'mensual',recipe:{relative:'este mes',reports:[{kind:'spend'}]}}]});
+      expect(JSON.stringify(contents)).not.toMatch(/cuánto gasté|35\.00|"(?:ocio|Cine|Entreno|amount|description|text)"/i);
+      expect(await recall('/guardar mensual')).toMatchObject({status:'CLARIFY'});
+      expect((await recall('/memoria'))?.text).toContain('/consulta mensual');
+      expect((await recall('/consulta mensual'))?.text).toContain('MN · Gastos 35.00');
+      expect(await recall('¿Cuánto gasté en ocio ayer?')).toBeNull();
+
+      const account=await db.account.findFirstOrThrow({where:{orgId,name:'Caja'}});
+      const category=await db.category.findFirstOrThrow({where:{orgId,name:'Ocio'}});
+      const next=new Date('2027-01-03T17:00:00Z');
+      const base={orgId,createdBy:userId,accountId:account.id,categoryId:category.id,
+        type:'EXPENSE' as const,status:'APPROVED' as const,description:randomUUID()};
+      await db.transaction.createMany({data:[
+        {...base,amount:735,date:reference},{...base,amount:890,date:next},
+        {...base,amount:10000,date:next,status:'PENDING'},
+      ]});
+      try {
+        const literal=await recall(question);
+        expect(literal).toMatchObject({status:'RESOLVED',reused:true,text:expect.stringContaining('MN · Gastos 42.35')});
+        jest.setSystemTime(next);
+        const spoken=await recall('repite mi consulta mensual');
+        expect(spoken).toMatchObject({status:'RESOLVED',reused:true,text:expect.stringContaining('MN · Gastos 8.90')});
+        expect(spoken?.text).toContain('2027-01-01');
+        expect(spoken?.text).not.toMatch(/35\.00|42\.35/);
+        expect(await recall('/olvidar mensual')).toMatchObject({status:'RESOLVED'});
+        expect(await db.assistantQueryMemory.count({where:key})).toBe(0);
+        expect(await recall('/consulta mensual')).toMatchObject({status:'CLARIFY'});
+        expect(await recall(question)).toBeNull();
+      } finally {
+        await db.transaction.deleteMany({where:{orgId,description:base.description}});
+      }
+    });
+    it('aísla temas y miembros incluso si reciben el mismo texto y el nombre del atajo',async()=>{
+      const peer=await db.user.create({data:{name:'Mario',email:randomUUID()+'@example.invalid',telegramId:telegramId+2n,
+        memberships:{create:{orgId,role:'ACCOUNTANT',joinedAt:reference}}}});
+      try {
+        await db.assistantPreference.create({data:{orgId,userId:peer.id,consentScope:owner.preference!.consentScope,consentAt:reference}});
+        const other=(await config.access({chatId,threadId:37,telegramId:peer.telegramId!}))!;
+        await answer();
+        expect(await recall('/guardar mensual')).toMatchObject({status:'RESOLVED'});
+        for(const actor of [a,other]){
+          expect(await recall('/consulta mensual',actor)).toMatchObject({status:'CLARIFY'});
+          expect(await recall(question,actor)).toBeNull();
+          expect((await recall('/memoria',actor))?.text).not.toContain('/consulta mensual');
+          expect(await recall('/olvidar mensual',actor)).toMatchObject({status:'CLARIFY'});
+          await expect(service.recall(actor,await input(owner),'/consulta mensual')).rejects.toThrow(ForbiddenException);
+        }
+        expect((await recall('/consulta mensual'))?.text).toContain('MN · Gastos 35.00');
+        await answer('gastos de gimnasio este mes',other);
+        expect(await recall('/guardar mensual',other)).toMatchObject({status:'RESOLVED'});
+        expect((await recall('/consulta mensual',other))?.text).toContain('MN · Gastos 25.00');
+        await db.orgMember.deleteMany({where:{orgId,userId:peer.id}});
+        expect(await db.assistantQueryMemory.count({where:{orgId,userId:peer.id,routeId}})).toBe(0);
+        await expect(recall('/consulta mensual',other)).rejects.toThrow(ForbiddenException);
+        expect((await recall('/consulta mensual'))?.text).toContain('MN · Gastos 35.00');
+      } finally {
+        await db.assistantPreference.deleteMany({where:{orgId,userId:peer.id}});
+        await db.user.delete({where:{id:peer.id}});
+      }
+    });
+    it('no guarda una consulta caducada o separada por otro mensaje, ni sustituye categorías eliminadas',async()=>{
+      await answer();
+      await input();
+      expect(await recall('/guardar anterior')).toMatchObject({status:'CLARIFY'});
+      await answer();
+      jest.setSystemTime(new Date(+reference+16*60_000));
+      expect(await recall('/guardar caducada')).toMatchObject({status:'CLARIFY'});
+      expect(await db.assistantQueryMemory.count({where:{orgId,userId,routeId}})).toBe(0);
+      const category=await db.category.create({data:{orgId,name:'Actividades privadas'}});
+      try {
+        expect(await answer('gastos de actividades privadas este mes')).toMatchObject({status:'RESOLVED'});
+        expect(await recall('/guardar actividades')).toMatchObject({status:'RESOLVED'});
+        await db.category.delete({where:{id:category.id}});
+        await db.category.create({data:{orgId,name:category.name}});
+        expect(await recall('/consulta actividades')).toMatchObject({status:'CLARIFY'});
+      } finally {
+        await db.category.deleteMany({where:{orgId,name:category.name}});
+      }
+    });
+  });
+  it('selecciona herramientas sobre el texto literal, sin aceptar una herramienta incompatible',async()=>{
+    const read = (text:string, tools:Parameters<QueryService['answer']>[2]) => service.answer(a,text,{stateless:true,...tools});
+    expect(await read('Quisiera saber cuánto gasté en ocio este mes',{tools:['spend']}))
+      .toMatchObject({tool:'spend',status:'RESOLVED',text:expect.stringContaining('MN · Gastos 35.00')});
+    expect(await read('¿Cuánto dinero se me fue en ocio este mes?',{tools:['spend']}))
+      .toMatchObject({tool:'spend',status:'RESOLVED',text:expect.stringContaining('MN · Gastos 35.00')});
+    expect(await read('Quisiera saber cuánto gasté en ocio este mes',{tools:['queue']}))
+      .toMatchObject({status:'CLARIFY'});
+    expect(await read('Quisiera saber cuánto gasté en categoría inexistente',{tools:['spend']}))
+      .toMatchObject({status:'CLARIFY'});
+    expect(await read('Registra 500 y dime el saldo',{tools:['accounts']})).toBeNull();
   });
   it('impide reutilizar una autorización revocada',async()=>{
     await db.assistantPreference.updateMany({where:{orgId,userId},data:{consentAt:null}});

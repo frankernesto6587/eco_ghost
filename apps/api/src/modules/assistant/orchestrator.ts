@@ -9,6 +9,7 @@ import { potential, cleaned } from './queries/intent';
 import { purchaseQuestion } from './queries/purchase-question';
 import { normalize } from './operations';
 import { TelegramClient, TelegramError } from '../telegram/telegram.client';
+import type { Reading, ReadTool } from './read-catalog';
 
 const request =
   /^(?:[¿¡]?\s*)?(?:(?:y |tambien )?(?:amanec|tabla del? |al empezar el dia|a que tasa|en |por |con |del |desglos|gastos |ingresos |movimientos |mis |ver |alertame|programa |me falta|me sobra|conte |cuadra|auditoria|descuadre|detecta|dime|cuant[oa]s?|como|quien|que|cual|cuando|excluye|solo |compara|revisa|muestra|analiza|busca|simula|proyecta|si |tengo |hay |el mes|ayer$|hoy$|este mes|la semana|resumen|consulta|audita|me faltan|me sobran|saldo|mi saldo|concili|que pasa|recuerda|recuerdame|avisame|cada |alerta|pausa |elimina la alerta|desactiva|activa la alerta|informe|recordatorio|cancela la alerta))/;
@@ -113,7 +114,7 @@ export function splitIntents(text: string) {
 
 type Tool = {
   kind: 'alert' | 'inspection' | 'query' | 'simulation';
-  run: (a: Access, text: string) => Promise<string | null>;
+  run: (a: Access, text: string) => Promise<Reading | null>;
 };
 @Injectable()
 export class Orchestrator {
@@ -174,7 +175,21 @@ export class Orchestrator {
     await this.client.send(a.chatId, notice, { threadId: a.threadId });
   }
 
-  async answer(a: Access, input: AssistantInput, reads: string[], local = false) {
+  async remember(a: Access, input: AssistantInput, text: string) {
+    const begin = Date.now();
+    const result = await this.queries.recall(a,input,text);
+    if (!result) return false;
+    const actor = await this.config.recheck(a);
+    const key = input.id + ':0';
+    const kind = result.tool === 'market_spend' ? result.tool : result.reused ? 'query' : 'memory';
+    await this.insights.record(actor,key,kind,result.status,Date.now()-begin);
+    if (result.reused) await this.insights.record(actor,key,'memory','REUSED');
+    await this.privateReply(actor,result.text,input.id);
+    return true;
+  }
+
+  async answer(a: Access, input: AssistantInput, reads: string[], local = false,
+    plans?: ReadTool[][], saveable = false) {
     if (!reads.length) return;
     const answers: string[] = [];
     if (reads.length > 6) {
@@ -202,21 +217,29 @@ export class Orchestrator {
         answers.push('Gracias. Registré la valoración sin guardar el texto del informe.');
         continue;
       }
+      const selected = plans?.[n] ?? [];
       const tools: Tool[] = [
-        { kind: 'inspection', run: (ctx, q) => this.inspections.inspect(ctx, q) },
+        { kind: 'inspection', run: (ctx, q) => this.inspections.answer(ctx, q) },
         {
           kind: /simula|si |pasaria|quedaria|podria/.test(text) ? 'simulation' : 'query',
-          run: (ctx, q) => this.queries.ask(ctx, q, { directInput: input.id }),
+          run: (ctx, q) => this.queries.answer(ctx, q, {
+            directInput: input.id, tools:selected, saveable:saveable && reads.length === 1,
+          }),
         },
       ];
-      if (local) tools.unshift({ kind: 'alert', run: (ctx, q) => this.alerts.handle(ctx, q) });
+      if (local) tools.unshift({ kind: 'alert', run: async (ctx, q) => {
+        const result = await this.alerts.handle(ctx, q);
+        return result ? {text:result,status:'RESOLVED'} : null;
+      } });
       let response: string | null = null;
       for (const tool of tools) {
         try {
           const ctx = await this.config.recheck(access);
-          response = await tool.run(ctx, question);
-          if (!response) continue;
-          await this.insights.record(a, inputId, tool.kind, 'RESOLVED', Date.now() - begin);
+          const result = await tool.run(ctx, question);
+          if (!result) continue;
+          response = result.text;
+          const kind = result.tool === 'market_spend' ? result.tool : tool.kind;
+          await this.insights.record(ctx, inputId, kind, result.status, Date.now() - begin);
           break;
         } catch (e) {
           if (e instanceof ForbiddenException) throw e;
@@ -227,7 +250,7 @@ export class Orchestrator {
       }
       if (!response) {
         await this.insights.record(access, inputId, 'query', 'UNRESOLVED', Date.now() - begin);
-        response = 'No he podido resolver esa consulta. Indica período, cuenta o moneda.';
+        response = 'No pude identificar el informe. Prueba «gastos del mes pasado convertidos a USD» o revisa /herramientas.';
       }
       if (Date.now() - begin > 5000) await this.insights.record(a, inputId, 'query', 'SLOW', Date.now() - begin);
       answers.push(response);

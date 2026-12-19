@@ -79,8 +79,8 @@ it('una lectura propuesta por el modelo no puede modificar alertas ni enviar opi
   const alerts=jest.fn().mockResolvedValue('Alerta creada');
   const service=new Orchestrator(
     {recheck:async()=>actor} as unknown as Configuration,
-    {ask:async()=>null} as unknown as QueryService,
-    {inspect:async()=>null} as unknown as InspectionService,
+    {answer:async()=>null} as unknown as QueryService,
+    {answer:async()=>null} as unknown as InspectionService,
     {handle:alerts} as unknown as AlertsService,
     {} as TelegramClient,
     {record} as unknown as Insights,

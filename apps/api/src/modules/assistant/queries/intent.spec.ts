@@ -1,4 +1,5 @@
 import { Catalog, cleaned, context, Context, plan } from './intent';
+import { consolidationCurrency } from './consolidation';
 import { Clarify, parsePeriod } from './period';
 import { convert, descendants } from './reports';
 
@@ -14,6 +15,109 @@ const data: Catalog = {
   tag:[{id:'t',name:'Vacaciones'}],author:[{id:'u',name:'Ana'}],person:[{id:'z',name:'Pedro'}],
 };
 const parse = (s:string, prior?:Context) => plan(cleaned(s),now,data,{gym:'Gimnasio'},prior);
+
+describe('gastos consolidados en una moneda de informe', () => {
+  const question = '¿Cuánto gasté el mes pasado en total en dólares, teniendo en cuenta lo que gasté en moneda nacional con las tasas de cambio?';
+  const report = { side: 'EXPENSE', reportCurrency: 'USD' };
+  it('usa todo el mes anterior y separa destino de filtro nativo', () => {
+    expect(parse(question)).toEqual({
+      kind: 'spend', dated: true, range: { from: '2026-02-01', to: '2026-02-28' }, filters: report,
+    });
+    expect(consolidationCurrency(question)).toBe('USD');
+    expect(consolidationCurrency(cleaned(question))).toBe('USD');
+  });
+  it.each([
+    '¿Cuánto gasté en dólares incluyendo los gastos en pesos cubanos?',
+    'Cuánto gastamos en USD contando lo pagado en moneda nacional',
+    'Mis gastos de enero en todas las monedas convertidos a USD',
+    'Mis gastos convertidos a USD',
+    'Gastos en USD con las tasas de cambio',
+    'Dime cuánto gasté en dólares tomando en cuenta lo que pagué en pesos y euros',
+    'Conviérteme los gastos del mes pasado a dólares',
+    '¿Cuánto gasté en total en dólares, convirtiendo también lo que gasté en pesos?',
+    'Gastos del mes pasado a dólares',
+    '¿Cuánto gasté en total en dólares, teniendo en cuenta las tasas de cambio?',
+  ])('no usa la moneda de presentación como origen en %s', (text) => {
+    expect(consolidationCurrency(text)).toBe('USD');
+    expect(parse(text)?.filters).toEqual(report);
+  });
+  it.each([
+    ['¿Cuánto gasté el mes pasado en MN convertido a USD?', 'MN', 'USD'],
+    ['Gastos de CUP a dólares', 'MN', 'USD'],
+    ['Convierte a USD mis gastos en MN del mes pasado', 'MN', 'USD'],
+    ['Gastos en moneda nacional convertidos en euros', 'MN', 'EUR'],
+    ['Gastos en USD expresados en moneda nacional', 'USD', 'MN'],
+    ['Gastos en MLC pasados a USDT', 'MLC', 'USDT'],
+  ])('conserva la moneda original si se especifica en %s', (text, source, target) => {
+    expect(consolidationCurrency(text)).toBe(target);
+    expect(parse(text)?.filters).toEqual({ side: 'EXPENSE', reportCurrency: target, currency: source });
+  });
+  it('conserva los filtros por cuenta, categoría, usuario y período de comparación', () => {
+    expect(parse('Gastos en la cuenta Caja, categoría Ocio, usuario Ana convertidos a USD')?.filters)
+      .toEqual({ ...report, account:'x', category:'a', author:'u' });
+    expect(parse('Gastos de gimnasio convertidos a USD')?.filters).toEqual({ ...report, category:'b' });
+    expect(parse('Compara los gastos convertidos a USD este mes con el mes pasado')).toMatchObject({
+      kind:'spend', filters:report, range:{ from:'2026-03-01', to:'2026-03-31' },
+      compare:{ from:'2026-02-01', to:'2026-02-28' },
+    });
+    const account = { id:'caja-mn', name:'Caja MN', currency:'MN', isActive:false };
+    const q = plan(cleaned('Gastos en la cuenta Caja MN convertidos a USD'), now,
+      { ...data, account:[...data.account, account] }, {});
+    expect(q?.filters).toEqual({ ...report, account:account.id, currency:'MN' });
+  });
+  it.each([
+    '¿Cuánto gasté el mes pasado en dólares?',
+    'Gastos en USD',
+    'Gastos solo en dólares',
+    '¿Cuánto gasté en total en USD?',
+    'Gastos en dólares sin convertir',
+    'Mis gastos en USD nativos',
+  ])('mantiene importes nativos en %s', (text) => {
+    expect(consolidationCurrency(text)).toBeUndefined();
+    expect(parse(text)?.filters).toEqual({ side:'EXPENSE', currency:'USD' });
+  });
+  it('solo hereda la conversión en el seguimiento del mismo gasto', () => {
+    const last = context(parse(question));
+    expect(last?.filters).toEqual(report);
+    expect(parse('¿Y este mes?', last)).toMatchObject({
+      kind:'spend', filters:report, range:{ from:'2026-03-01', to:'2026-03-31' },
+    });
+    const filtered = context(parse('Gastos en pesos convertidos a USD'));
+    expect(parse('¿Y este mes?', filtered)?.filters).toEqual({ ...report, currency: 'MN' });
+    expect(parse('¿Cuánto gasté en USD?', last)?.filters).toEqual({ side:'EXPENSE', currency:'USD' });
+    expect(parse('¿Y solo en MN?', last)?.filters).toEqual({ side:'EXPENSE', currency:'MN' });
+    expect(() => parse('¿Y en euros?', last)).toThrow(Clarify);
+    expect(parse('¿Cuánto ingresé?', last)?.filters).not.toHaveProperty('reportCurrency');
+    expect(parse('¿A qué tasa compré dólares?', last)?.kind).toBe('rate');
+    expect(context({ ...last, kind:'rate' })).toBeUndefined();
+    expect(context({ ...last, filters:{ reportCurrency:'XXX' } })).toBeUndefined();
+    expect(context({ ...last, filters:{ ...report, side:'INCOME' } })).toBeUndefined();
+  });
+  it.each([
+    'Gastos convertidos',
+    'Gastos en MN convertidos',
+    'Gastos en dólares y pesos con las tasas de cambio',
+    'Gastos convertidos a USD o EUR',
+    'Gastos en euros y pesos convertidos a USD',
+    'Gastos en MN convertidos a dólares canadienses',
+    'Gastos convertidos a CAD',
+    'Gastos convertidos a USD a tasa 500',
+    'Gastos convertidos a USD con una tasa de cambio de 400',
+    'Gastos del mes pasado en USD con la tasa de hoy',
+    'Gastos en total teniendo en cuenta lo que gasté en moneda nacional con las tasas de cambio',
+  ])('pide precisar un destino o alcance dudoso en %s', (text) => {
+    expect(() => consolidationCurrency(text)).toThrow(Clarify);
+    expect(() => parse(text)).toThrow(Clarify);
+  });
+  it('no acepta cuentas ni autores inexistentes ni inventa conversiones para otras herramientas', () => {
+    expect(() => parse('Gastos de la cuenta Oculta convertidos a USD')).toThrow(Clarify);
+    expect(() => parse('Gastos de usuario Desconocido convertidos a USD')).toThrow(Clarify);
+    expect(() => parse('Gastos en dólares y en moneda nacional')).toThrow(/una moneda por vez/);
+    expect(consolidationCurrency('¿A qué tasa compré USD?')).toBeUndefined();
+    expect(consolidationCurrency('Si cambio 500 USD a MN a tasa 400')).toBeUndefined();
+    expect(consolidationCurrency('Registra gastos convertidos a USD')).toBeUndefined();
+  });
+});
 
 describe('consultas locales en español',()=>{
   it.each([

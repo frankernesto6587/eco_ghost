@@ -82,8 +82,8 @@ export class ValuationService {
     const { id: orgId, reportCurrency } = current;
     const fp = await this.fingerprint(orgId, reportCurrency, current.closedThrough, db);
     if (!force && current.valuationFingerprint === fp) return;
-    const events = await this.loadEvents(db, orgId);
-    const rate = await this.rateFn(db, orgId);
+    const events = await ValuationService.loadEvents(db, orgId);
+    const rate = await ValuationService.rateFn(db, orgId);
     const r = valuate(events, rate, reportCurrency, current.closedThrough);
 
     // Lo que no esta aprobado o se borro deja de tener valor.
@@ -120,8 +120,29 @@ export class ValuationService {
     });
   }
 
+  /**
+   * Entradas del motor para un informe en memoria, dentro de la misma instantánea
+   * que los gastos consultados. El FIFO depende también de entradas anteriores y
+   * de lotes posteriores que cubren déficits. Nunca truncar el libro para valorarlo.
+   */
+  static async readSnapshot(db: Prisma.TransactionClient, orgId: string, currency: string, now: Date) {
+    const limit = 10_000;
+    if (await db.transaction.count({ where: { orgId, ...COUNTED }, take: limit + 1 }) > limit) return null;
+    const { closedThrough } = await db.organization.findUniqueOrThrow({ where: { id: orgId }, select: { closedThrough: true } });
+    const events = await ValuationService.loadEvents(db, orgId);
+    const currencies = new Set([currency]);
+    let lastDay = '';
+    for (const e of events) {
+      currencies.add(e.currency);
+      if (e.toCurrency) currencies.add(e.toCurrency);
+      if (e.day > lastDay) lastDay = e.day;
+    }
+    const rate = await ValuationService.rateFn(db, orgId, now, { day: { lte: lastDay }, currency: { in: [...currencies] } });
+    return { events, rate, closedThrough };
+  }
+
   /** Movimientos que cuentan, como entradas del motor (un par = una entrada). */
-  private async loadEvents(db: Prisma.TransactionClient, orgId: string): Promise<EngineEvent[]> {
+  private static async loadEvents(db: Prisma.TransactionClient, orgId: string): Promise<EngineEvent[]> {
     const txs = await db.transaction.findMany({
       where: { orgId, ...COUNTED },
       select: { id: true, type: true, date: true, createdAt: true, amount: true, linkedTransactionId: true, account: { select: { currency: true } } },
@@ -159,10 +180,11 @@ export class ValuationService {
    * a las 7:00); para dias anteriores queda "falta tasa" y la tiene que poner un
    * admin. `lenient` (valor a mercado de un gasto): la ultima conocida, sea del dia que sea.
    */
-  private async rateFn(db: Prisma.TransactionClient, orgId: string): Promise<RateFn> {
+  private static async rateFn(db: Prisma.TransactionClient, orgId: string, now = new Date(),
+    where?: { day: { lte: string }; currency: { in: string[] } }): Promise<RateFn> {
     const [reference, overrides] = await Promise.all([
-      db.referenceRate.findMany({ select: { day: true, currency: true, mnPerUnit: true } }),
-      db.rateOverride.findMany({ where: { orgId }, select: { day: true, currency: true, mnPerUnit: true } }),
+      db.referenceRate.findMany({ where, select: { day: true, currency: true, mnPerUnit: true } }),
+      db.rateOverride.findMany({ where: { orgId, ...where }, select: { day: true, currency: true, mnPerUnit: true } }),
     ]);
     const table = new Map<string, bigint>();
     for (const r of reference) table.set(`${r.day}|${r.currency}`, rateMicros(r.mnPerUnit));
@@ -173,7 +195,7 @@ export class ValuationService {
       (daysByCurrency.get(c) ?? daysByCurrency.set(c, []).get(c)!).push(day);
     }
     for (const list of daysByCurrency.values()) list.sort();
-    const yesterday = dayjs(dayKey(new Date())).subtract(1, 'day').format('YYYY-MM-DD');
+    const yesterday = dayjs(dayKey(now)).subtract(1, 'day').format('YYYY-MM-DD');
 
     return (day, currency, lenient) => {
       if (currency === MN) return { mn: 1_000_000n, estimated: false };
@@ -181,7 +203,15 @@ export class ValuationService {
       if (exact !== undefined) return { mn: exact, estimated: false };
       if (day < yesterday && !lenient) return null;
       const days = daysByCurrency.get(currency) ?? [];
-      const last = [...days].reverse().find((d) => d < day);
+      // Un libro con muchos días sin tasa consulta a menudo la última anterior.
+      let lo = 0;
+      let hi = days.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (days[mid] < day) lo = mid + 1;
+        else hi = mid;
+      }
+      const last = days[lo - 1];
       return last ? { mn: table.get(`${last}|${currency}`)!, estimated: true } : null;
     };
   }
@@ -281,7 +311,7 @@ export class ValuationService {
       computeAccountBalances(this.prisma, orgId),
       this.prisma.fxLot.findMany({ where: { orgId, remainingQty: { gt: 0 } } }),
       this.prisma.organization.findUniqueOrThrow({ where: { id: orgId }, select: { valuationIssues: true } }),
-      this.rateFn(this.prisma, orgId),
+      ValuationService.rateFn(this.prisma, orgId),
     ]);
     const issues = (org.valuationIssues ?? { openDeficits: {} }) as unknown as Issues;
     const byCurrency = new Map<string, number>();

@@ -52,6 +52,20 @@ const data = [
   },
 ];
 const counts = { toReview: 3, mine: { pending: 1, rejected: 1 } };
+const toolDraft = [
+  '# Gastos con conversión de moneda · borrador de solo lectura',
+  'Versión eco-es-2 · market_spend · revisión humana obligatoria',
+  'Evidencia agregada de 3 consultas distintas con aclaración o respuesta parcial.',
+  'Fuentes · apps/api/src/modules/assistant/queries/market-spend.ts',
+  'Verificar los permisos, la moneda de destino y las tasas del período antes de devolver un total.',
+].join('\n');
+const outcomes = [
+  ['CLARIFY', 'Requiere aclaración'],
+  ['PARTIAL', 'Respuesta parcial'],
+  ['RESOLVED', 'Resuelta'],
+  ['UNRESOLVED', 'Sin resolver'],
+  ['REUSED', 'Consulta reutilizada'],
+];
 const errors = [];
 (async () => {
   const browser = await chromium.launch({
@@ -167,17 +181,24 @@ const errors = [];
                 proposals: [
                   {
                     id: 'idea',
-                    title: 'Consultas sin resolver',
+                    title: 'Gastos con conversión de moneda',
                     count: 3,
                     status: 'OPEN',
                     risk: 'Permisos y contexto',
                     effort: 'Medio',
-                    task: 'Revisar los filtros no reconocidos',
+                    task: 'Revisar la moneda de destino y la cobertura de las tasas diarias.',
                     prompt: 'Probar en local',
                     skillDraft: '---\nname: prueba\n---',
+                    toolDraft,
                   },
                 ],
-                metrics: [],
+                metrics: outcomes.map(([event]) => ({
+                  kind: event === 'REUSED' ? 'memory' : 'market_spend',
+                  version: 'eco-es-2',
+                  event,
+                  _count: event === 'CLARIFY' ? 2 : 1,
+                  _avg: { durationMs: 117 },
+                })),
               },
               approvals:
                 url.searchParams.get('cursor') === 'own'
@@ -394,8 +415,42 @@ const errors = [];
         aliases: { gym: 'Gimnasio' },
         consentVersion: 'v1',
       });
+      const savedHelp = panel.getByText('Consultas guardadas en Telegram', { exact: true });
+      await savedHelp.click();
+      for (const command of ['/guardar mensual', '/consulta mensual', '/memoria', '/olvidar mensual', '/herramientas'])
+        await panel.getByText(command, { exact: true }).waitFor();
+      await panel.getByText(/se borran las consultas guardadas allí/).waitFor();
       await panel.getByText('Calidad y mejoras').click();
       await panel.getByText('Preparar para Codex').click();
+      const specLabel = 'Especificación de herramienta de solo lectura';
+      for (const [label, value] of [
+        [specLabel, toolDraft],
+        ['Borrador de skill', '---\nname: prueba\n---'],
+        ['Instrucciones para Codex', 'Probar en local'],
+      ]) {
+        const field = panel.getByRole('textbox', { name: label, exact: true });
+        await field.waitFor();
+        assert.equal(await field.inputValue(), value);
+        assert.equal(await field.isEditable(), false);
+        const bounds = await field.boundingBox();
+        assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width + 1, label + ' debe caber en pantalla');
+      }
+      // La copia solo toca el portapapeles simulado de esta página.
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText: async (value) => { window.testCopy = value; } },
+        });
+      });
+      const copy = panel.getByRole('button', { name: 'Copiar ' + specLabel, exact: true });
+      if (width <= 390) {
+        const tap = await copy.boundingBox();
+        assert.ok(tap.width >= 44 && tap.height >= 44);
+      }
+      await copy.click();
+      assert.equal(await page.evaluate(() => window.testCopy), toolDraft);
+      await panel.getByText('Métricas por versión', { exact: true }).click();
+      for (const [, label] of outcomes) await panel.getByText(label, { exact: true }).waitFor();
+      assert.equal(posts.length, 5, 'Consultar y copiar borradores no modifica propuestas');
       await panel.getByText(/Alertas e informes privados/).click();
       await panel
         .getByText(/Cada domingo envíame un resumen de mis gastos/)
@@ -424,6 +479,7 @@ const errors = [];
       assert.equal(await panel.getByLabel('Editar instrucción').count(), 0);
       denied = false;
       await panel.getByText('Calidad y mejoras').click();
+      await savedHelp.click();
       await panel.getByText(/Alertas e informes privados/).click();
       await panel.getByText('Ajustes de la organización', { exact: true }).click();
       await panel.getByLabel('Presupuesto mensual (USD)', { exact: true }).fill('2*3');
@@ -456,6 +512,7 @@ const errors = [];
         style: screenshotStyle,
       });
       await panel.getByRole('button', { name: /Revocar Grupo/ }).click();
+      await page.getByText(/Se borrarán las consultas guardadas en este destino/).waitFor();
       await page.getByRole('button', { name: 'Revocar', exact: true }).click();
       await panel.getByText('No hay temas autorizados para tu cuenta.').waitFor();
       assert.equal(posts[7].endpoint, 'assistant/routes/tema');
@@ -472,6 +529,7 @@ const errors = [];
       await panel.screenshot({ path: resolve(output, 'eco-directo-' + width + '.png'), style: screenshotStyle });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await stop.click();
+      await page.getByText(/Se eliminarán las alertas y consultas guardadas en el chat directo/).waitFor();
       await page.getByRole('button', { name: 'Confirmar desactivación' }).click();
       await panel.getByText('Activa el chat directo o conecta un grupo o tema').waitFor();
       assert.deepEqual(posts[10], { endpoint: 'assistant/direct', body: { enabled: false, consentVersion: 'v3' } });

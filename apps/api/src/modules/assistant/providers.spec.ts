@@ -93,7 +93,7 @@ describe('Proveedores sin tráfico de red real', () => {
     expect(JSON.parse(body.messages[1].content)).toEqual({ text, context: 'nota adicional' });
     expect(body.tools).toBeUndefined();
     expect(body.response_format.json_schema).toMatchObject({
-      name: 'eco_intents_v2', strict: true,
+      name: 'eco_intents_v3', strict: true,
       schema: { additionalProperties: false, required: expect.arrayContaining(['intent', 'reads', 'operations']) },
     });
     expect(JSON.stringify(body)).not.toContain('qa-secret');
@@ -103,7 +103,7 @@ describe('Proveedores sin tráfico de red real', () => {
     const question = '¿Cuánto gasté ayer?';
     const text = 'Tengo una diferencia de 410 pesos. Creo que pagué transporte. Apúntalo en Viajes. ' + question;
     const request = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({
-      intent: 'NEW', reads: [question], operations: [{
+      intent: 'NEW', reads: [{ quote: question, tools: ['spend'] }], operations: [{
         target: 0, kind: 'EXPENSE', debtType: '', facts: [
           { field: 'amount', quote: '410', ambiguous: false },
           { field: 'currency', quote: 'pesos', ambiguous: false },
@@ -117,6 +117,7 @@ describe('Proveedores sin tráfico de red real', () => {
     const body = JSON.parse(String(request.mock.calls[0][1]?.body));
     expect(JSON.parse(body.messages[1].content).text).toBe(text);
     expect(result.reads).toEqual([question]);
+    expect(result.toolPlans).toEqual([['spend']]);
     expect(result.operations[0].operation).toMatchObject({
       fields: { amount: '410', description: 'transporte', category: 'Viajes' }, ambiguous: ['description'],
     });

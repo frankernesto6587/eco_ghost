@@ -45,6 +45,23 @@ El atajo tradicional `700 agua` sigue disponible en el modo normal como mensaje 
 
 El formulario clásico dura quince minutos. Las categorías y subcategorías aparecen ordenadas por frecuencia de gastos aprobados. La selección final crea el gasto con `TransactionsService.create` y la política tradicional del usuario. Los botones están firmados y vinculados al formulario, usuario, organización, chat, tema y versión. Solo se intenta retirar comandos de vinculación consumidos y códigos personales expuestos. No hay borrado indiscriminado de audios ni conversaciones.
 
+## Consultas guardadas
+
+Prueba «¿Cuánto gasté el mes pasado en total en dólares incluyendo lo que pagué en MN con las tasas de cambio?». Eco usa las tasas de cada día. Muestra el total de la organización, los originales y la cobertura. Para limitarlo al autor di «mis gastos registrados por mí». «Gastos en USD» cuenta solo gastos directos en esa moneda. Si faltan valoraciones verás los datos disponibles y las fechas afectadas.
+
+| Acción | Mensaje |
+| --- | --- |
+| Ver qué puede consultar Eco | `/herramientas` |
+| Guardar el último informe compatible dentro de quince minutos | `/guardar mensual` |
+| Recalcularlo por nombre | `/consulta mensual` o «repite mi consulta mensual» |
+| Ver los atajos personales del chat o tema | `/memoria` |
+| Eliminar un atajo | `/olvidar mensual` |
+| Borrar solo el contexto temporal | `/olvidar` |
+
+Envía el comando de guardado justo después del informe. Usa un nombre corto sin espacios. En grupos sigue siendo visible lo que escribas, incluido ese nombre. Los resultados y la lista se entregan por privado. Puedes guardar hasta 16 consultas por destino. Eliminar el destino o la membresía también elimina los atajos asociados.
+
+Cuando repitas una pregunta guardada que Eco reconozca, volverá a calcular el informe sin solicitar otra interpretación. El audio requiere transcripción. «El mes pasado» avanza con el calendario de Eco y un intervalo de fechas concreto queda fijo. Un filtro eliminado requiere revisar la consulta. Para cambiar un atajo, elimínalo y guarda el nuevo informe.
+
 ## Revisar propuestas interpretadas por IA
 
 **Enviar a Aprobaciones siempre deja la propuesta pendiente.** Solo una aprobación manual válida contabiliza el movimiento. Los formularios de revisión del grupo se limitan a las solicitudes de IA originadas en ese mismo tema. Para revisar el resto usa la web o Android.

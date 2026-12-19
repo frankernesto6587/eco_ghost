@@ -29,7 +29,13 @@
 | Si reduzco los gastos de ocio un 10% | Efecto retrospectivo en los presupuestos nativos aplicables |
 | Si cambio 20 USD a MN a tasa 400 | Cambio hipotético con una tasa explícita en unidades de destino por unidad de origen |
 
-Los nombres son ilustrativos. Los campos identificados deben existir en la organización. Los períodos admiten fechas ISO o día/mes/año, hoy, ayer, esta semana, el mes pasado, meses por nombre y últimos N días o meses hasta un máximo de 366 días. El flujo sin período usa el mes natural actual. La comparación por defecto usa el período anterior según `resolveRange`. Los intervalos inclusivos se convierten al huso `APP_TZ`. Las cifras se muestran en moneda nativa, sin sumar unidades distintas.
+Los nombres son ilustrativos. Los campos identificados deben existir en la organización. Los períodos admiten fechas ISO o día/mes/año, hoy, ayer, esta semana, el mes pasado, meses por nombre y últimos N días o meses hasta un máximo de 366 días. El flujo sin período usa el mes natural actual. La comparación por defecto usa el período anterior según `resolveRange`. Los intervalos inclusivos se convierten al huso `APP_TZ`. Por defecto se muestran cifras por moneda nativa. Solo se suman en una moneda común al pedir conversión.
+
+## Gastos convertidos
+
+«Gastos en USD» filtra las cuentas en esa moneda. «Gastos en MN convertidos a USD» limita el origen y solicita una unidad de presentación diferente. «Gastos en dólares incluyendo lo gastado en MN con las tasas de cambio» consolida todas las monedas. El seguimiento «¿Y este mes?» conserva los filtros. Si el destino es dudoso, se pide aclaración.
+
+`market-spend.ts` usa `flowWhere` y una instantánea con aislamiento `RepeatableRead`. La valoración se ejecuta en memoria. Para la moneda estadística coincide con el criterio de Analítica y usa `marketAmount` por fecha de gasto. La tasa manual de la organización prevalece sobre la referencia. El informe distingue estimaciones de FIFO y tasas anteriores, omite totales incompletos y señala su cobertura. El máximo es de 10.000 gastos por período y de 10.000 movimientos aprobados del libro si hay que reconstruir la valoración. Las cuentas archivadas aportan su historia.
 
 ## Consultar el precio de una compra
 
@@ -45,9 +51,9 @@ El seguimiento «¿Y cada una?» usa el contexto de quince minutos. Solo se guar
 
 - `Configuration.recheck` comprueba usuario, grupo, tema, rol, organización, configuración y consentimiento antes de la lectura y de devolver los datos. La entrega privada comprueba el acceso otra vez.
 - `intent.ts` y `period.ts` convierten texto español a una intención y filtros tipados. Se aceptan alias personales del usuario para la organización actual. Una entidad desconocida, ambigua o incompatible provoca una aclaración. El vocabulario local es acotado. El informe siempre identifica el período y los filtros aplicados.
-- El único estado que escribe este servicio es `AssistantContext`. Su clave agrupa organización, usuario, chat y tema. Guarda 15 minutos de filtros por ID, intención, período y ámbito de consentimiento. Cada actualización exige que coincida la versión leída. Una colisión solicita repetir la pregunta. No contiene importes, transcripciones ni resultados. El trabajador de entrega elimina contextos caducados. El comando `/olvidar` borra de inmediato el contexto propio de este tema.
+- El estado temporal se conserva en `AssistantContext`. Los informes confirmados por el usuario se guardan aparte en `AssistantQueryMemory` con `memory.ts` y `recipe.ts`. Su clave agrupa organización, usuario, chat y tema. Guarda 15 minutos de filtros por ID, intención, período y ámbito de consentimiento. Cada actualización exige que coincida la versión leída. Una colisión solicita repetir la pregunta. No contiene importes, transcripciones ni resultados. El trabajador de entrega elimina contextos caducados. El comando `/olvidar` borra de inmediato el contexto propio de este tema.
 - Las simulaciones no guardan contexto. Los informes programados usan `supports(a,text)` para validar y `ask(a,text,{stateless:true})` para ignorar por completo el contexto. Requieren una pregunta autosuficiente.
-- Las lecturas usan `flowWhere`, `COUNTED`, `computeAccountBalances`, `DebtsService`, `ApprovalsService`, `AnalyticsService` y `BudgetsService`. Solo se usa `NATIVE` en analítica y presupuestos, evitando el refresco de FIFO. Las consultas no escriben solicitudes ni ejecutan comandos de aprobación.
+- Las lecturas usan `flowWhere`, `COUNTED`, `computeAccountBalances`, `DebtsService`, `ApprovalsService`, `AnalyticsService` y `BudgetsService`. Para informes nativos se solicita `NATIVE`. Las conversiones usan la valoración pura sin actualizar la caché FIFO. Las consultas no escriben solicitudes ni ejecutan comandos de aprobación.
 - Los informes de pendientes y rechazados filtran los identificadores vinculados al tema antes de invocar Aprobaciones. Los contadores ven las suyas y los revisores ven las permitidas. La bandeja avisa si la lectura se limita a las primeras 200 solicitudes. El resto de los informes financieros computa únicamente movimientos aprobados, sin borrar.
 
 ## Criterios y límites

@@ -63,9 +63,23 @@ La transcripción usa [gpt-transcribe](https://developers.openai.com/api/docs/mo
 
 ## Interpretación del mensaje completo
 
-El esquema estricto `eco_intents_v2` devuelve `intent`, `reads` y `operations`. La lectura pura usa `READ`. En un mensaje mixto prevalece la intención del borrador y se responden primero las consultas con los datos vigentes. El servidor comprueba hasta seis citas literales ordenadas, sin solapamiento, y las excluye al validar las evidencias de las operaciones. Una simulación citada como consulta no puede aportar el importe de un gasto. Solo el mensaje original puede activar instrucciones locales de configuración o valoración. Envía las alertas separadas de los registros.
+El esquema estricto `eco_intents_v3` devuelve `intent`, `reads` y `operations`. La lectura pura usa `READ`. En un mensaje mixto prevalece la intención del borrador y se responden primero las consultas con los datos vigentes. El servidor comprueba hasta seis citas literales ordenadas, sin solapamiento, y las excluye al validar las evidencias de las operaciones. Una simulación citada como consulta no puede aportar el importe de un gasto. Solo el mensaje original puede activar instrucciones locales de configuración o valoración. Envía las alertas separadas de los registros.
 
 La interpretación validada se cifra antes de entregar un informe. Un fallo de entrega permite reanudar el mismo mensaje sin volver a interpretar el audio. Si ya se entregó la consulta, se guarda solo la propuesta que falta procesar. Un cambio de versión del formulario invalida la respuesta pendiente. Cuando falla el proveedor o se agota el presupuesto, el respaldo local puede atender consultas reconocibles de solo lectura. Las operaciones requieren una interpretación válida y revisión humana.
+
+### Herramientas de lectura
+
+Cada lectura incluye una cita literal y hasta tres identificadores de herramientas, con un máximo de seis pasos por mensaje. El catálogo de `read-catalog.ts` se genera a partir de nombres permitidos. El intérprete recibe las descripciones y una selección explícita de fórmulas y reglas breves. `read-catalog.spec.ts` verifica sus fuentes en el código y la documentación. El modelo no puede abrir archivos del VPS ni introducir consultas SQL, argumentos libres, credenciales o identificadores de Eco. Este contexto adicional forma parte de la reserva de consumo de cada interpretación.
+
+La propuesta del intérprete se contrasta con la pregunta. `queries/compose.ts` permite combinar un total, el mayor gasto, un desglose o la calidad de clasificación sobre los mismos gastos nativos. Las peticiones sobre conjuntos distintos llevan citas independientes. La conversión diaria tiene su propia herramienta `market_spend`. Una fecha o un filtro incompatible exige aclaración. Cada paso comprueba los permisos y cada respuesta financiera se entrega por privado.
+
+### Memoria y aprendizaje
+
+Los comandos y ejemplos están en [Telegram](telegram.md#consultas-guardadas). El contexto efímero dura quince minutos. Solo `/guardar nombre` confirma un atajo. La memoria conserva hasta 16 informes por usuario, organización y destino. La tabla guarda definiciones cifradas con `TELEGRAM_DATA_KEY`, versión de concurrencia y vínculos a la membresía y al destino. Al retirar cualquiera de los dos se eliminan sus definiciones. Verifica que la clave siga disponible al restaurar una copia.
+
+Las definiciones usan tipos de informe, filtros por identificador, períodos y, para preguntas autónomas compatibles, una firma de coincidencia exacta. Se excluyen audios, preguntas originales, respuestas e importes. Al reutilizar se vuelven a leer los datos actuales y se comprueban los permisos y los filtros. Los modelos externos no reciben la memoria. Las compras puntuales, simulaciones, tendencias, proyecciones por hábitos, aperturas, auditorías y resultados parciales no generan atajos.
+
+En **Calidad y mejoras**, el propietario ve consultas resueltas, aclaraciones, resultados parciales y reutilización por versión. Tres consultas distintas que requieren aclaración o tienen cobertura parcial en la misma organización, versión y familia de lectura generan una propuesta. `insights.ts` prepara una especificación de herramienta, un borrador de skill y un encargo para Codex con evidencia agregada y pruebas sugeridas. Aceptar la idea deja constancia de la decisión. La incorporación de código requiere revisión humana, pruebas y una publicación autorizada.
 
 ## Gastos dictados y precios de compras
 
@@ -95,7 +109,7 @@ El adaptador de chat tiene soporte opcional para `documents` con formatos `jpeg`
 ## Extensión y mantenimiento
 
 - En `modules/assistant/operations.ts` define el esquema y la evidencia. En `capabilities.ts` registra el tipo, campos, versión, DTO y servicio responsable. Añade validación determinista y casos de prueba al dominio antes de presentar una intención nueva. Para nuevos ApprovalKind actualiza también los contratos compartidos y los clientes.
-- Para nuevas lecturas amplía `queries/intent.ts` y el registro de informes de `queries/reports.ts`. Declara filtros admitidos y limita período y filas. Prueba autorización y que el libro no cambie. Los informes programados son independientes del contexto interactivo. Las simulaciones distinguen hechos y supuestos.
+- Para nuevas lecturas amplía `read-catalog.ts`, `queries/intent.ts` y el registro de informes de `queries/reports.ts`. Declara filtros admitidos y limita período y filas. Prueba autorización y que el libro no cambie. Los informes programados son independientes del contexto interactivo. Las simulaciones distinguen hechos y supuestos.
 - Las conciliaciones consideran el signo de la diferencia y hasta tres movimientos independientes. La similitud es local y explicable. No hay embeddings externos ni correcciones automáticas. Para nuevos tipos de alerta amplía `alerts/definition.ts` y `alerts/evaluate.ts`, conservando la deduplicación de entregas.
 - Para modelos compatibles cambia el catálogo. Para un protocolo nuevo implementa los contratos de `providers.ts`, registra el adaptador en el módulo e incluye pruebas del esquema, coste, timeout, errores y revocación durante una llamada. No agregues acceso a Prisma ni métodos financieros al proveedor.
 - El panel de mejoras está restringido al propietario. Muestra propuestas por frecuencia, evidencia, esfuerzo y riesgo. Permite aceptar, descartar, reabrir y copiar una propuesta o un borrador de skill. No se ejecuta ni se transmite código. `/opinion util`, `/opinion incorrecto` y `/opinion falso positivo` recogen señales voluntarias. La frecuencia de correcciones o de opiniones no equivale a precisión estadística. Para medir precisión se necesita un corpus anotado y representativo con evaluación humana.
@@ -103,6 +117,8 @@ El adaptador de chat tiene soporte opcional para `documents` con formatos `jpeg`
 - Las cuatro skills de desarrollo se encuentran en `.agents/skills/`. La de dominio incluye las aprobaciones. Las capacidades operativas viven exclusivamente en TypeScript.
 
 ## Verificación y migraciones
+
+La migración aditiva `9b_consultas_guardadas` crea `assistant_query_memories` después de los destinos de Telegram en el orden lexicográfico de Prisma. Se necesita regenerar el cliente Prisma. No requiere copiar datos previos ni cambiar claves. Una versión anterior de la API puede ignorar esta tabla durante una reversión.
 
 Las migraciones aditivas `7_asistente` y `8_herramientas` agregan procedencia, versiones, buzones de trabajo, borradores, preferencias, consultas, alertas y métricas. La migración `9_escucha_telegram` añade el modo y la fecha de activación del destino y un vínculo personal único. Los temas existentes quedan en modo normal. La nueva versión del consentimiento requiere aceptarlo de nuevo. La migración `10_claves_organizacion` crea la tabla de credenciales cifradas con una fila por organización. Los movimientos existentes conservan su estado. La cuenta de producción requiere un respaldo verificado y una publicación autorizada por CI/CD. No ejecutes las pruebas de integración sobre esa base.
 

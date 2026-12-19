@@ -7,6 +7,7 @@ import { canApprove, COUNTED, ENTRY_HEAD, PENDING_LIVE, visibleWhere } from '../
 import { Access, Configuration, object } from '../configuration';
 import { isKind, money } from '../operations';
 import { Account, parseQuery, Query, selectAccount } from './intent';
+import type { Reading } from '../read-catalog';
 import { omittedExpenseScenarios } from './omissions';
 import {
   Candidate, clean, compare, Confidence, Entry, explanations, Finding, findings, frequent, hypotheses,
@@ -84,14 +85,14 @@ function evidence(f: Finding) {
     (f.duplicateOf ? '\n' + line(f.duplicateOf) : '') + '\n' + f.evidence.join(', ') + '.';
 }
 
-function report(lines: string[], limited: boolean) {
+function report(lines: string[], limited: boolean): Reading {
   const text = lines.join('\n');
   const cropped = text.length > 3450;
-  return [
+  return {status:limited || cropped ? 'PARTIAL' : 'RESOLVED', text:[
     cropped ? text.slice(0, 3449) + '…' : text,
     limited || cropped ? 'Revisión parcial por volumen. Acota la cuenta o el período.' : '',
     'Son indicios. Verifica los comprobantes. No se modificó ningún saldo.',
-  ].filter(Boolean).join('\n');
+  ].filter(Boolean).join('\n')};
 }
 
 function auditDelta(snapshot: unknown, accountIds: ReadonlySet<string>) {
@@ -159,17 +160,23 @@ export class InspectionService {
   }
 
   async inspect(a: Access, text: string): Promise<string | null> {
+    return (await this.answer(a,text))?.text ?? null;
+  }
+
+  async answer(a: Access, text: string): Promise<Reading | null> {
     const query = parseQuery(text, new Date());
     if (!query) return null;
-    return this.read(a, async (db, fresh) => {
-      if (query.problem) return query.problem;
-      if (query.mode === 'audit' && !canApprove(fresh.role)) return 'La auditoría requiere rol de propietario o administrador.';
+    return this.read<Reading | null>(a, async (db, fresh) => {
+      if (query.problem) return {text:query.problem, status:'CLARIFY'};
+      if (query.mode === 'audit' && !canApprove(fresh.role)) return {
+        text:'La auditoría requiere rol de propietario o administrador.', status:'DECLINED',
+      };
       const accounts = await db.account.findMany({
         where: { orgId: fresh.orgId, isActive: true }, orderBy: { name: 'asc' },
         select: { id: true, name: true, currency: true, type: true },
       });
       const selection = selectAccount(text, accounts, query.mode === 'reconcile');
-      if (selection.problem) return selection.problem;
+      if (selection.problem) return {text:selection.problem, status:'CLARIFY'};
       const selected = selection.group ?? (selection.account ? [selection.account] : []);
       return this.review(db, fresh, query, selected, selection.currency, false);
     });
@@ -179,16 +186,19 @@ export class InspectionService {
     const to = new Date();
     const from = new Date(Math.max(+since, +to - 30 * DAY));
     if (!Number.isFinite(+from) || from >= to) return null;
-    return this.read(a, (db, fresh) => this.review(db, fresh, { mode: 'all', from, to, datesSpecified: true }, [], undefined, true));
+    const result = await this.read(a, (db, fresh) => this.review(db, fresh,
+      { mode: 'all', from, to, datesSpecified: true }, [], undefined, true));
+    return result?.text ?? null;
   }
 
-  private async review(db: DB, a: Access, q: Query, accounts: Account[], currency: string | undefined, alerts: boolean) {
+  private async review(db: DB, a: Access, q: Query, accounts: Account[], currency: string | undefined, alerts: boolean): Promise<Reading | null> {
     const account = accounts[0];
     const accountIds = accounts.map((item) => item.id);
     const scope = new Set(accountIds);
     const group = scope.size > 1;
     const reconcile = q.mode === 'reconcile' && !!account;
-    if (group && accounts.some((item) => item.currency !== currency)) return 'Elige cuentas de una sola moneda.';
+    if (group && accounts.some((item) => item.currency !== currency))
+      return {text:'Elige cuentas de una sola moneda.', status:'CLARIFY'};
     const audit = q.mode === 'audit';
     const counts = reconcile ? await Promise.all(accountIds.map((accountId) => db.cashCount.findFirst({
       where: { orgId: a.orgId, accountId, date: { lte: new Date(Math.min(Date.now(), +q.to - 1)) } },
@@ -260,7 +270,8 @@ export class InspectionService {
       accountIds, ...(previous && { extraWhere: { date: { lt: q.to } } }),
     });
     const registered = accountIds.reduce((sum, id) => sum + (balances.get(id) ?? 0), 0);
-    if (!Number.isSafeInteger(registered)) return 'El saldo conjunto excede la precisión admitida. Revisa las cuentas por separado.';
+    if (!Number.isSafeInteger(registered))
+      return {text:'El saldo conjunto excede la precisión admitida. Revisa las cuentas por separado.',status:'CLARIFY'};
     const fmt = (n: number) => money(n) + ' ' + account.currency;
     const lines = [
       'Conciliación · ' + accounts.map((item) => clean(item.name)).join(' + ') + ' · ' + account.currency,

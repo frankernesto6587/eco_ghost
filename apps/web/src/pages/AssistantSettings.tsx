@@ -181,10 +181,28 @@ function Panel({ linked, orgId, orgName, userId, role }: {
               <AssistantAlerts key={JSON.stringify([data.consentVersion, destinations])} destinations={destinations} orgId={orgId} userId={userId} />
             )}
             <details className={css.fold}>
+              <summary>Consultas guardadas en Telegram</summary>
+              <p className={css.help}>
+                Cada consulta es personal y pertenece a una organización y a un chat, grupo o tema.
+                Eco guarda los filtros y el período. Al repetirla, calcula el resultado con los datos actuales.
+              </p>
+              <div className={css.notice}>
+                <div><code>/guardar mensual</code> guarda tu última consulta completa compatible con el nombre «mensual».</div>
+                <div><code>/consulta mensual</code> la repite. También puedes decir «repite mi consulta mensual».</div>
+                <div><code>/memoria</code> muestra tus consultas guardadas en ese destino.</div>
+                <div><code>/olvidar mensual</code> elimina la consulta «mensual».</div>
+                <div><code>/herramientas</code> muestra las herramientas disponibles.</div>
+              </div>
+              <p className={css.help}>
+                «El mes pasado» se ajusta al mes en que hagas la consulta.
+                Si se elimina un destino, se borran las consultas guardadas allí.
+              </p>
+            </details>
+            <details className={css.fold}>
               <summary>Consumo y actividad</summary>
               <Usage data={data} />
             </details>
-            {data.admin && <AssistantImprovements orgId={orgId} userId={userId} />}
+            {role === 'OWNER' && data.admin === true && <AssistantImprovements orgId={orgId} userId={userId} />}
           </>
         )}
     </section>
@@ -216,7 +234,7 @@ function DirectChat({ orgName, access, busy, onChange }: {
         }}>
         <strong>{orgName}</strong>
         {direct ? (
-          <p>Se eliminarán las alertas asociadas al chat directo y dejarán de funcionar los formularios de ese chat.</p>
+          <p>Se eliminarán las alertas y consultas guardadas en el chat directo. Los formularios de ese chat dejarán de funcionar.</p>
         ) : (
           <>
             <p>El bot procesará los textos y audios que le envíes en privado para esta organización según tu consentimiento.</p>
@@ -247,7 +265,8 @@ function RouteRow({ route, owner, busy, onMode, onRevoke }: {
           <Button disabled={busy} aria-label={`${current.action} en ${name}`} onClick={() => setConfirming(true)}>
             {current.action}
           </Button>
-          <Popconfirm title="Revocar acceso de Telegram" description={`${name}. También se cancelarán los gastos tradicionales sin confirmar de este destino y se pedirá renovar el consentimiento.`}
+          <Popconfirm title="Revocar acceso de Telegram" styles={{ root: { maxWidth: 'min(360px, 92vw)' } }}
+            description={`${name}. Se borrarán las consultas guardadas en este destino, se cancelarán los gastos tradicionales sin confirmar y se pedirá renovar el consentimiento.`}
             okText="Revocar" cancelText="Cancelar" onConfirm={onRevoke}>
             <Button danger disabled={busy} aria-label={`Revocar ${name}`}>Revocar</Button>
           </Popconfirm>

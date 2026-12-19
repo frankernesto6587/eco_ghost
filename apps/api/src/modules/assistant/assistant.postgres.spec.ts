@@ -2,7 +2,7 @@ import { Test } from '@nestjs/testing';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { randomInt, randomUUID } from 'node:crypto';
 import { ConfigModule } from '@nestjs/config';
-import { parseEntryDate } from '../../common/date-range.util';
+import { parseEntryDate, resolveRange } from '../../common/date-range.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { TelegramModule } from '../telegram/telegram.module';
@@ -17,6 +17,7 @@ import { DirectController } from './direct.controller';
 import { SettingsController } from './settings.controller';
 import { calendar } from './operations';
 import { parseMessagePlan } from './message-plan';
+import { ImprovementsController } from './insights';
 
 const url = process.env.ECO_TEST_DATABASE_URL;
 const real = url ? describe : describe.skip;
@@ -50,6 +51,9 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
   const transcribe = jest.fn();
   const costQuestion = 'El costo de las tejas que compré ayer, ¿cuánto fue?';
   const rephrasedCost = 'Las tejas que compré ayer, ¿cuánto me costaron?';
+  const convertedSpending =
+    '¿Cuánto gasté el mes pasado en total en dólares, teniendo en cuenta lo que gasté en moneda nacional con las tasas de cambio?';
+  const ambiguousSpending = '¿Cuánto gasté el mes pasado en dólares y en moneda nacional?';
   const lunchMessages = [
     'Tengo una diferencia de 350 pesos, creo que pagué un almuerzo. Repórtalo en comida.',
     'No estoy seguro de si los 350 pesos fueron por un almuerzo. Regístralo en comida.',
@@ -59,6 +63,8 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
   const questions = [
     costQuestion,
     rephrasedCost,
+    convertedSpending,
+    ambiguousSpending,
     '¿Y cada una?',
     '¿Cuánto gasté en agua este mes?',
     '¿Y el mes pasado?',
@@ -762,6 +768,166 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       });
       await flush();
     }
+
+    async function monthlyVoiceReport(question: string) {
+      const where = { orgId: organizationId, userId };
+      const start = bot.send.mock.calls.length;
+      const calls = interpret.mock.calls.length;
+      const voices = transcribe.mock.calls.length;
+      const messageId = await receive(question, true);
+      expect(transcribe).toHaveBeenCalledTimes(voices + 1);
+      expect(interpretedSince(calls)).toEqual([question]);
+      const input = await db.assistantInput.findFirstOrThrow({
+        where: { ...where, chatId: BigInt(otherChatId), threadId, messageId },
+      });
+      expect(input).toMatchObject({ state: 'DONE', extraction: null });
+      const replies = bot.send.mock.calls.slice(start);
+      const direct = replies.filter(([chat]) => chat === BigInt(telegramId));
+      expect(direct).toHaveLength(1);
+      expect(direct[0][1]).toContain('Eco · Prueba de compras');
+      expect(replies.filter(([chat]) => chat !== BigInt(telegramId))).toEqual([
+        [BigInt(otherChatId), 'Te envié el resultado por privado.', expect.objectContaining({ threadId })],
+      ]);
+      const signals = await db.assistantInsight.findMany({
+        where: { ...where, inputId: input.id + ':0' }, select: { kind: true, event: true },
+      });
+      return { text: direct[0][1], signals };
+    }
+
+    it('convierte el gasto del mes anterior con dos tasas propias, sin revalorar el libro ni divulgar cifras al grupo', async () => {
+      const where = { orgId: organizationId };
+      const { prevFromLabel, prevToLabel, fromLabel } = resolveRange();
+      const first = parseEntryDate(prevFromLabel);
+      const last = parseEntryDate(prevToLabel);
+      await db.rateOverride.createMany({ data: [
+        { ...where, day: prevFromLabel, currency: 'USD', mnPerUnit: 400, createdBy: userId },
+        { ...where, day: prevToLabel, currency: 'USD', mnPerUnit: 500, createdBy: userId },
+      ] });
+      const expense = { ...where, createdBy: userId, type: 'EXPENSE' as const, status: 'APPROVED' as const };
+      const funded = (date: Date, accountId: string, amount: number) => [
+        { ...expense, accountId, type: 'INCOME' as const, date: new Date(+date - 3600_000), amount, description: 'Fondo de prueba' },
+        { ...expense, accountId, date, amount, description: 'Gasto de prueba' },
+      ];
+      await db.transaction.createMany({ data: [
+        ...funded(first, localId, 80_000),
+        ...funded(last, localId, 150_000),
+        ...funded(last, usdId, 125),
+        { ...expense, date: first, accountId: usdId, amount: 6500, status: 'PENDING', description: 'En revisión' },
+        { ...expense, date: last, accountId: usdId, amount: 7500, deletedAt: new Date(), description: 'Eliminado' },
+        { ...expense, date: parseEntryDate(fromLabel), accountId: usdId, amount: 8500, description: 'Otro mes' },
+      ] });
+      const snapshot = () => Promise.all([
+        db.transaction.findMany({ where, orderBy: { id: 'asc' } }),
+        db.rateOverride.findMany({ where, orderBy: { day: 'asc' } }),
+        db.organization.findUniqueOrThrow({ where: { id: organizationId },
+          select: { valuationEnabled: true, valuationFingerprint: true, valuedAt: true, valuationIssues: true } }),
+      ]);
+      const original = await snapshot();
+      const { text, signals } = await monthlyVoiceReport(convertedSpending);
+      // 800 MN / 400 + 1500 MN / 500 + 1,25 USD. Una única tasa para todo el mes daría otro resultado.
+      expect(text).toContain(prevFromLabel);
+      expect(text).toContain(prevToLabel);
+      expect(text).toContain('Gastos · 6.25 USD');
+      expect(text).toContain('2300.00 MN → 5.00 USD');
+      expect(text).toContain('Cobertura 3 de 3');
+      expect(signals).toContainEqual({ kind: 'market_spend', event: 'RESOLVED' });
+      expect(signals).not.toContainEqual(expect.objectContaining({ event: 'CLARIFY' }));
+
+      // El usuario sigue en el grupo y vinculado, pero pierde el permiso de usar el asistente.
+      await db.orgMember.updateMany({ where: { ...where, userId }, data: { role: 'VIEWER' } });
+      const calls = interpret.mock.calls.length;
+      const downloads = bot.download.mock.calls.length;
+      const replies = bot.send.mock.calls.length;
+      await post({ update_id: ++updateId, message: {
+        ...topic, message_id: ++message, voice: { file_id: 'sin-permiso', duration: 4 },
+      } });
+      await flush();
+      expect(bot.download).toHaveBeenCalledTimes(downloads);
+      expect(interpret).toHaveBeenCalledTimes(calls);
+      expect(bot.send).toHaveBeenCalledTimes(replies);
+      expect(await db.assistantInput.count({ where })).toBe(1);
+      expect(await snapshot()).toEqual(original);
+      expect(await db.fxLot.count({ where })).toBe(0);
+      expect(await db.fxAllocation.count({ where })).toBe(0);
+      expect(await db.assistantBatch.count({ where })).toBe(0);
+      expect(await db.telegramExpenseDraft.count({ where })).toBe(0);
+      expect(await db.debt.count({ where })).toBe(0);
+      expect(await db.telegramOutbox.count({ where })).toBe(0);
+    });
+
+    it('propone revisar una limitación recurrente sin aprender datos ni ejecutar la herramienta', async () => {
+      const where = { orgId: organizationId };
+      const drafts = app.get(ImprovementsController);
+      for (let n = 0; n < 2; n++) await monthlyVoiceReport(ambiguousSpending);
+      expect((await drafts.list(organizationId)).proposals).toHaveLength(0);
+      await monthlyVoiceReport(ambiguousSpending);
+      const { proposals } = await drafts.list(organizationId);
+      expect(proposals).toHaveLength(1);
+      expect(proposals[0]).toMatchObject({status:'OPEN', count:3, code:'READ_QUERY'});
+      expect(proposals[0].skillDraft).toContain('name:');
+      expect(proposals[0].toolDraft).toContain('solo lectura');
+      expect(JSON.stringify(proposals)).not.toContain(ambiguousSpending);
+      expect(await db.assistantQueryMemory.count({where})).toBe(0);
+      expect(await db.transaction.count({where})).toBe(0);
+    });
+
+    it('compone y guarda informes por orden explícita, reutiliza la lectura sin volver a interpretar', async () => {
+      const where = { orgId: organizationId };
+      const question = '¿Cuál fue mi gasto total y el mayor este mes?';
+      const voice = async () => {
+        interpret.mockResolvedValueOnce({
+          result:parseMessagePlan({
+            intent:'READ', reads:[{quote:question, tools:['spend','largest']}], operations:[],
+          },question,3),
+          input:100, output:25,
+        });
+        return monthlyVoiceReport(question);
+      };
+      const expense = { ...where, accountId:localId, createdBy:userId, date:new Date(),
+        description:'Mercado',type:'EXPENSE' as const,status:'APPROVED' as const };
+      await db.transaction.create({data:{...expense,amount:1234}});
+      const first = await voice();
+      expect(first.text).toContain('MN · Gastos 12.34');
+      expect(first.text).toContain('Mayor gasto 12.34 MN');
+      expect((await voice()).text).toContain('/guardar mensual');
+      expect(await db.assistantQueryMemory.count({where})).toBe(0);
+      const prior = interpret.mock.calls.length;
+      const local = async (text:string, audio=false) => {
+        const offset = bot.send.mock.calls.length;
+        await receive(text,audio);
+        const [privateMessage, groupMessage] = bot.send.mock.calls.slice(offset);
+        expect(privateMessage[0]).toEqual(BigInt(telegramId));
+        expect(groupMessage[1]).toBe('Te envié el resultado por privado.');
+        return privateMessage[1];
+      };
+      expect(await local('/guardar mensual')).toContain('Guardada');
+      expect(await local('/memoria')).toContain('/consulta mensual');
+      await db.transaction.create({data:{...expense,amount:2000}});
+      for (const text of [question,'/consulta mensual','repite mi consulta mensual']) {
+        const answer = await local(text,!text.startsWith('/'));
+        expect(answer).toContain('MN · Gastos 32.34');
+        expect(answer).toContain('Mayor gasto 20.00 MN');
+      }
+      expect(await local('/herramientas')).toContain('Conversión diaria');
+      expect(await local('/olvidar mensual')).toContain('eliminada');
+      expect(await local('/consulta mensual')).toContain('No encuentro');
+      expect(interpret).toHaveBeenCalledTimes(prior);
+      expect(await db.assistantQueryMemory.count({where})).toBe(0);
+      expect(await db.assistantInsight.count({where:{...where,event:'REUSED'}})).toBe(3);
+      expect(await db.transaction.count({where})).toBe(2);
+      expect(await db.assistantBatch.count({where})).toBe(0);
+    });
+
+    it('pide aclarar dos monedas sin destino y nunca registra la pregunta como resuelta', async () => {
+      const where = { orgId: organizationId };
+      const { text, signals } = await monthlyVoiceReport(ambiguousSpending);
+      expect(text).toContain('Consulta una moneda por vez');
+      expect(signals).toContainEqual({ kind: 'query', event: 'CLARIFY' });
+      expect(signals).not.toContainEqual(expect.objectContaining({ event: 'RESOLVED' }));
+      expect(await db.transaction.count({ where })).toBe(0);
+      expect(await db.assistantBatch.count({ where })).toBe(0);
+      expect(await db.assistantContext.count({ where })).toBe(0);
+    });
 
     it('comprueba el cálculo en privado, entiende «cada una» y propone otra moneda sin cambiar el gasto', async () => {
       const orgId = organizationId;

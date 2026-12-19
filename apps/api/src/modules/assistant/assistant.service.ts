@@ -15,6 +15,7 @@ import { Interpretation, Operation, calendar, cents, emptyOperation, mergeFields
 import { Orchestrator, localInstruction, looksLikeRequest, mixedInstruction, readFallback, registrationRequest } from './orchestrator';
 import { Documents } from './documents';
 import { Insights } from './insights';
+import { memoryCommands, memoryRequest } from './queries/memory';
 
 const commandPattern = /^\/(\w+)(?:@(\w+))?(?:\s+|$)/;
 const classic = ['start', 'conectar', 'desconectar', 'cuenta', 'balance', 'deudas', 'resumen', 'clasico'];
@@ -117,6 +118,7 @@ export class AssistantService {
       'informe',
       'recordatorio',
       'olvidar',
+      ...memoryCommands,
     ].includes(command);
     if (doc && command !== 'importar') return true;
     if (command && !explicit && !(direct && classic.includes(command))) return direct;
@@ -214,7 +216,7 @@ export class AssistantService {
         );
         return true;
       }
-      if (command === 'olvidar') {
+      if (command === 'olvidar' && !raw.replace(commandPattern, '').trim()) {
         await this.config.db.assistantContext.deleteMany({ where: scope(a) });
         await send('Contexto de consultas eliminado. Los alias personales se gestionan en Ajustes.');
         return true;
@@ -367,6 +369,12 @@ export class AssistantService {
             return this.batches.refresh(a, b.id);
           }
           valid(text.trim() && text.length <= 6000);
+          const manage = memoryCommands.includes(command) || command === 'olvidar';
+          const recall = !b && !command && !text.trim().startsWith('/') && memoryRequest(text);
+          if ((manage || recall) && await this.orchestrator.remember(a, input, manage ? raw : text)) {
+            await db.assistantInput.update({ where: { id:input.id }, data: { state:'DONE', extraction:null } });
+            return;
+          }
           if (mixedInstruction(text)) {
             await notify('Envía la alerta, el recordatorio o la valoración en un mensaje separado. No hice cambios.');
             await db.assistantInput.update({ where: { id: input.id }, data: { state: 'DONE', extraction: null } });
@@ -407,7 +415,7 @@ export class AssistantService {
       }
       await this.config.recheck(a);
       if (data.reads?.length) {
-        await this.orchestrator.answer(a, input, data.reads);
+        await this.orchestrator.answer(a, input, data.reads, false, data.toolPlans, !b && !data.operations.length);
         const done = !data.operations.length;
         data.reads = [];
         await db.assistantInput.update({

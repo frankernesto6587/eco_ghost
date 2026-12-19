@@ -121,6 +121,47 @@
   margin: 10px 0 0;
 }
 
+.proposal {
+  font-size: 14px;
+  color: var(--eco-fg2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.proposal h4 {
+  margin: 16px 0 6px;
+  color: var(--eco-fg);
+}
+
+.proposal p {
+  margin: 0 0 8px;
+}
+
+.draft {
+  margin: 0 0 12px;
+}
+
+.draftHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 3px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.draftHeader :global(.ant-btn) {
+  flex: none;
+}
+
+.draft textarea {
+  font-family: 'Geist Mono', monospace;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
 .keyLabel {
   display: grid;
   gap: 6px;
@@ -241,5 +282,12 @@
 
   .alias > :last-child {
     grid-area: 1 / 2;
+  }
+
+  .proposal .row :global(.ant-btn) {
+    flex: 1 1 auto;
+    padding-inline: 8px;
+    white-space: normal;
+    height: auto;
   }
 }

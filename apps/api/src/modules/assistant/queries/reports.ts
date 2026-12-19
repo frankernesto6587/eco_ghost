@@ -1,3 +1,4 @@
+import { CURRENCY_CODES } from '@ecoghost/shared';
 import { Prisma } from '@prisma/client';
 import * as dayjs from 'dayjs';
 import { computeAccountBalances } from '../../../common/account-balance.util';
@@ -11,6 +12,7 @@ import { DebtsService } from '../../debts/debts.service';
 import { Access } from '../configuration';
 import { kinds, money } from '../operations';
 import { Catalog, Kind, Key, Query } from './intent';
+import { marketSpend } from './market-spend';
 import { Clarify, current, Period } from './period';
 import { matchPurchase, purchaseWords } from './purchase-question';
 import { purchaseBreakdown } from './purchase-breakdown';
@@ -54,6 +56,7 @@ const flowKeys: Key[] = ['account','category','except','tag','project','author']
 type Registered = { run: () => Promise<string[]>; filters: Key[]; compare?: boolean; date?: 'now'|'month'|'closing'|'optional' };
 /** Instancia exclusivamente local a una pregunta. Nunca comparte filtros entre actores. */
 export class Reports {
+  partial = false;
   // Solo se conserva una referencia al concepto de una compra inequívoca. Sin texto ni importes.
   purchaseRef?: Query['purchaseRef'];
   constructor(
@@ -101,6 +104,14 @@ export class Reports {
 
   validate() {
     const spec = this.registry[this.q.kind];
+    if (this.f.reportCurrency !== undefined && (this.q.kind !== 'spend' || !CURRENCY_CODES.includes(this.f.reportCurrency))) {
+      throw new Clarify('Para consolidar gastos, indica una moneda de destino de Eco.');
+    }
+    for (const key of ['account', 'category', 'except', 'project', 'tag'] as const) {
+      if (this.f[key] && !this.data[key].some(x => x.id === this.f[key])) {
+        throw new Clarify('Cambió un filtro de la consulta. Repítela con el nombre actual.');
+      }
+    }
     if (this.q.compare && !spec.compare) throw new Clarify('Puedo comparar gastos, ingresos o flujo neto entre dos períodos.');
     if ((Object.keys(labels) as Key[]).some(k => this.f[k] && !spec.filters.includes(k))) throw new Clarify(unsupported);
     if (spec.date === 'now' && this.q.dated && this.q.range.from !== dayKey(this.now)) throw new Clarify(unsupported);
@@ -136,13 +147,16 @@ export class Reports {
       const v = this.data[k].find(x => x.id === this.f[k]);
       if (v) filters.push(labels[k] + ' ' + safe(v.name));
     }
-    if (this.f.currency) filters.push(this.f.currency);
+    if (this.f.currency) filters.push((this.f.reportCurrency ? 'Moneda de origen ' : '') + this.f.currency);
     if (filters.length) header.push(filters.join(' · '));
     const rows = await spec.run();
     const lines = [...header, ...(rows.length ? rows : ['Sin resultados con estos filtros.'])];
     let result = '';
     for (const line of lines) {
-      if (result.length + line.length > 3450) return result + '\nHay más resultados. Acota la consulta.';
+      if (result.length + line.length > 3450) {
+        this.partial = true;
+        return result + '\nHay más resultados. Acota la consulta.';
+      }
       result += (result ? '\n' : '') + line;
     }
     return result;
@@ -223,6 +237,26 @@ export class Reports {
 
   private async flow() {
     const { kind, range, compare } = this.q;
+    const target = this.f.reportCurrency;
+    if (kind === 'spend' && target) {
+      const filter = (r: Period): Prisma.TransactionWhereInput => ({
+        ...this.base(r),
+        ...(this.f.account && { accountId: this.f.account }),
+        account: { orgId: this.orgId, ...(this.f.currency && { currency: this.f.currency }) },
+      });
+      const { current, previous } = await marketSpend(this.db, this.orgId, target, this.now,
+        filter(range), compare && filter(compare));
+      this.partial = current.total === null || previous?.total === null;
+      const scope = !this.f.author ? 'Organización' : this.f.author === this.a.userId ? 'Registrados por ti' : 'Autor seleccionado';
+      const rows = [scope + ' · valor de mercado de cada gasto en ' + target, ...current.lines];
+      if (previous && compare) {
+        rows.push('Comparación · ' + period(compare), ...previous.lines);
+        if (current.total !== null && previous.total !== null) {
+          rows.push('Variación en ' + target + ' · ' + change(current.total, previous.total));
+        }
+      }
+      return rows;
+    }
     const income = this.f.side === 'INCOME';
     const rows: string[] = [];
     if (compare) rows.push('Comparado con ' + period(compare) + ' · variación del período consultado');

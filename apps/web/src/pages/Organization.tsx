@@ -581,7 +581,8 @@ export default function OrganizationPage() {
                 </div>
                 <Popconfirm
                   title="Desconectar Telegram"
-                  description="Se desactivarán las notificaciones y el acceso de todos los grupos y temas vinculados."
+                  styles={{ root: { maxWidth: 'min(360px, 92vw)' } }}
+                  description="Se desactivarán las notificaciones y el acceso de todos los grupos y temas vinculados. Se borrarán las consultas guardadas en esos destinos."
                   onConfirm={() => disconnectTelegramMutation.mutate()}
                   okText="Desconectar"
                   cancelText="Cancelar"

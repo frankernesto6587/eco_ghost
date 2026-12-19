@@ -193,6 +193,7 @@ model Organization {
 }
 
 model OrgMember {
+  queryMemories     AssistantQueryMemory[]
   id                String   @id @default(cuid())
   role              Role     @default(VIEWER)
   joinedAt          DateTime @default(now())
@@ -674,6 +675,7 @@ model TelegramOutbox {
 }
 
 model AssistantRoute {
+  queryMemories AssistantQueryMemory[]
   alerts AssistantAlert[]
   id String @id @default(cuid())
   orgId String
@@ -820,6 +822,21 @@ model AssistantContext {
   expiresAt DateTime
   @@unique([orgId,userId,chatId,threadId])
   @@map("assistant_contexts")
+}
+
+/// Recetas confirmadas, sin texto original ni resultados. Se eliminan con el destino o la membresía.
+model AssistantQueryMemory {
+  orgId String
+  userId String
+  member OrgMember @relation(fields:[userId,orgId],references:[userId,orgId],onDelete:Cascade)
+  routeId String
+  route AssistantRoute @relation(fields:[routeId],references:[id],onDelete:Cascade)
+  definitions String
+  version Int @default(1)
+  updatedAt DateTime @updatedAt
+  @@id([orgId,userId,routeId])
+  @@index([routeId])
+  @@map("assistant_query_memories")
 }
 
 model AssistantInsight {

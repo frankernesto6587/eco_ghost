@@ -6,8 +6,9 @@ import { cents, normalize } from '../operations';
 import { currency } from '../capabilities';
 import { Clarify, current, parsePeriod, Period, previous, removePeriod, validPeriod } from './period';
 import { perUnit, purchaseQuestion, purchaseSubject } from './purchase-question';
+import { allCurrencies, coin, consolidation, nativeOnly, spending, validateCurrencies } from './consolidation';
 
-const kinds = [
+export const kinds = [
   'spend', 'income', 'summary', 'largest', 'breakdown', 'trend', 'recurring', 'quality',
   'budget', 'habits', 'saving', 'accounts', 'opening', 'negative', 'wealth', 'debts', 'owed', 'owing',
   'exchange', 'transfer', 'rate', 'queue', 'movements', 'purchase', 'simSpend', 'simPay', 'simReduce', 'simFx',
@@ -21,7 +22,7 @@ export type Catalog = Record<Exclude<Key, 'category' | 'account'>, Entity[]> & {
   category: Array<Entity & { parentId: string | null }>;
 };
 export type Filters = Partial<Record<Key, string>> & {
-  currency?: string; side?: 'INCOME' | 'EXPENSE' | 'TRANSFER' | 'EXCHANGE';
+  currency?: string; reportCurrency?: string; side?: 'INCOME' | 'EXPENSE' | 'TRANSFER' | 'EXCHANGE';
   state?: 'PENDING' | 'REJECTED' | 'APPROVED'; mine?: boolean;
   group?: 'account' | 'author' | 'project';
   dailyExpenses?: boolean;
@@ -33,7 +34,6 @@ export type Query = {
 };
 export type Context = Pick<Query, 'kind' | 'range' | 'dated' | 'filters' | 'purchaseRef'>;
 
-const coin = /\b(usd|dolar(?:es)?|fulas?|eur|euros?|cup|mn|pesos cubanos|pesos?|moneda nacional|mlc|usdt)\b/g;
 export const cleaned = (raw: string) => normalize(raw).replace(/^\/ia(?:@\w+)?\s+/, '')
   .replace(/[¿?¡!;]/g, '').replace(/\.$/, '').trim()
   // Algunos transcriptores unen «gasté en». Restringir a la pregunta directa de lectura.
@@ -44,7 +44,8 @@ const short = /^(?:mis? |los |las )?(?:saldos?|balances?|disponible|resumen|patr
 const opening = /\b(?:amanec(?:i|imos|er|io)|(?:inicio|empezar|comenzar|principio|abrir) (?:del|el) dia|saldo (?:de )?(?:apertura|inicial)|(?:sin contar|no (?:me )?cuentes) (?:las? |los? )?(?:operaciones|movimientos|gastos) .*hoy|registrad[oa]s? hoy .*no (?:los? |las? )?cuentes)\b/;
 export function potential(s: string) {
   return !!s && !/^(?:aprueba|rechaza|registra|anota|agrega|corrige|paga|edita|guarda|borra)\b/.test(s) &&
-    (read.test(s) || short.test(s) || follow.test(s) || opening.test(s) || purchaseQuestion(s));
+    (read.test(s) || short.test(s) || follow.test(s) || opening.test(s) || purchaseQuestion(s) ||
+      (/^(?:(?:el )?total de|convierte(?:me)?|convertir) /.test(s) && spending.test(s)));
 }
 
 function classify(s: string, prior?: Context): Kind | undefined {
@@ -77,7 +78,7 @@ function classify(s: string, prior?: Context): Kind | undefined {
   if (/desglos\w*|por (?:(?:sub)?categorias?|cuentas?|usuarios?|autor(?:es)?|proyectos?)(?:$| (?:este|el mes|hoy|ayer|en |mes |ultimos |de |del |desde ))|en que (?:gasto|gaste)|donde (?:gasto|gaste)/.test(s)) return 'breakdown';
   if (/\b(resumen|neto|flujo|ahorro|ingresos y gastos|gastos e ingresos)\b/.test(s) && !/resumen de (?:gastos|ingresos)/.test(s)) return 'summary';
   if (/\b(movimientos?|operaciones?|transacciones?)\b/.test(s)) return 'movements';
-  if (/\b(gast[oe]s?|gastado|gastar|egresos?)\b/.test(s)) return 'spend';
+  if (spending.test(s)) return 'spend';
   if (/\b(ingres\w*|gan[eo]|ganado|cobre)\b/.test(s)) return 'income';
   if (/\b(disponible|disponibilidad|balances?|saldos?|tengo|me queda)\b/.test(s)) return 'accounts';
   if (/^cuentas\b/.test(s)) return 'accounts';
@@ -94,6 +95,8 @@ export function context(value: unknown): Context | undefined {
   for (const [k, v] of Object.entries(value.filters)) {
     if (keys.some(key => key === k) && typeof v === 'string' && v.length <= 160) filters[k as Key] = v;
     else if (k === 'currency' && typeof v === 'string' && CURRENCY_CODES.includes(v)) filters.currency = v;
+    else if (k === 'reportCurrency' && value.kind === 'spend' &&
+      typeof v === 'string' && CURRENCY_CODES.includes(v)) filters.reportCurrency = v;
     else if (k === 'side' && (v === 'INCOME' || v === 'EXPENSE' || v === 'TRANSFER' || v === 'EXCHANGE')) filters.side = v;
     else if (k === 'state' && (v === 'PENDING' || v === 'REJECTED' || v === 'APPROVED')) filters.state = v;
     else if (k === 'mine' && typeof v === 'boolean') filters.mine = v;
@@ -101,6 +104,8 @@ export function context(value: unknown): Context | undefined {
     else if (k === 'group' && (v === 'account' || v === 'author' || v === 'project')) filters.group = v;
     else return;
   }
+  if (filters.reportCurrency && (filters.currency === filters.reportCurrency ||
+      (filters.side && filters.side !== 'EXPENSE'))) return;
   const result: Context = { range, filters, kind: value.kind as Kind, dated: value.dated };
   const ref = value.purchaseRef;
   if (result.kind === 'purchase' && object(ref) && typeof ref.id === 'string' && ref.id.length <= 128 &&
@@ -199,7 +204,9 @@ export function plan(s: string, now: Date, catalog: Catalog, aliases: unknown, l
   const prior = purchaseQuestion(s)
     ? (last?.kind === 'purchase' && (perUnit.test(s) || /^y /.test(s)) ? last : undefined)
     : follow.test(s) && !/^con cuanto/.test(s) ? last : undefined;
-  const kind = classify(s, prior);
+  const converted = consolidation(s, prior?.kind === 'spend');
+  const kind = classify(converted?.filterText ?? s, prior);
+  if (converted && kind !== 'spend') throw new Clarify('Pide la conversión para un total de gastos.');
   if (!kind) {
     if (follow.test(s) && !last && !/\d/.test(s)) throw new Clarify('Indica la consulta completa para iniciar o recuperar el contexto.');
     return null;
@@ -224,10 +231,18 @@ export function plan(s: string, now: Date, catalog: Catalog, aliases: unknown, l
   } else delete filters.group;
   const q: Query = { kind, range, dated: !!span || !!prior?.dated, filters };
   if (compare) q.compare = against ?? previous(range);
-  const coins = [...s.matchAll(coin)].map(m => currency(m[0]));
+  const coins = converted ? (converted.currency ? [converted.currency] : []) : [...s.matchAll(coin)].map(m => currency(m[0]));
   const [first, target] = [...new Set(coins)];
-  if (/\b(?:pesos?|fulas?|dolares?|euros?) (?!cubanos\b)(?:mexicanos|dominicanos|canadienses|argentinos|chilenos|colombianos)\b/.test(s) ||
-      /\b(?:cad|mxn|brl|gbp|btc|cny|rub|cop|ars)\b/.test(s)) throw new Clarify('Indica una moneda de Eco, por ejemplo MN, USD o EUR.');
+  validateCurrencies(s);
+  if (converted) {
+    filters.reportCurrency = converted.reportCurrency;
+    delete filters.currency;
+  } else if (filters.reportCurrency && kind === 'spend' && first && !spending.test(s) &&
+      !nativeOnly.test(s) && !/\b(?:solo|unicamente)\b/.test(s)) {
+    throw new Clarify('¿Quieres filtrar los gastos de esa moneda o convertir todo el gasto a ella?');
+  } else if (kind !== 'spend' || first || spending.test(s) || nativeOnly.test(s)) {
+    delete filters.reportCurrency;
+  }
   if (first) filters.currency = first;
   if (target && kind !== 'simFx') throw new Clarify('Consulta una moneda por vez o quita el filtro para verlas separadas.');
   if (kind === 'purchase') {
@@ -245,7 +260,8 @@ export function plan(s: string, now: Date, catalog: Catalog, aliases: unknown, l
     filters.state = /rechaz/.test(s) ? 'REJECTED' : /pendient|aprobaciones/.test(s) ? 'PENDING' : filters.state ?? 'PENDING';
     filters.mine = !!filters.mine || /\b(mis|mias|envie|enviadas por mi)\b/.test(s);
   } else { delete filters.state; delete filters.mine; }
-  if (/\bingres\w*/.test(s)) filters.side = 'INCOME';
+  if (filters.reportCurrency) filters.side = 'EXPENSE';
+  else if (/\bingres\w*/.test(s)) filters.side = 'INCOME';
   else if (/\bgast\w+/.test(s)) filters.side = 'EXPENSE';
   else if (/transfer|traspaso/.test(s)) filters.side = 'TRANSFER';
   else if (/\bcambios?\b/.test(s)) filters.side = 'EXCHANGE';
@@ -253,7 +269,8 @@ export function plan(s: string, now: Date, catalog: Catalog, aliases: unknown, l
   if (!kind.startsWith('sim') && /\b(?:mayor(?:es)? (?:que|a|de)|menor(?:es)? (?:que|a|de)|mas de|menos de|superior(?:es)? a|inferior(?:es)? a) \d/.test(s)) {
     throw new Clarify('No aplico umbrales de importe en esta consulta. Prueba con fechas, moneda o categoría.');
   }
-  entities(s, catalog, aliases, kind, filters);
+  const filterText = converted?.filterText ?? (kind === 'spend' ? s.replace(nativeOnly, ' ').replace(allCurrencies, ' ') : s);
+  entities(filterText, catalog, aliases, kind, filters);
   if (kind === 'simSpend' || kind === 'simFx') {
     const value = /\b(?:gasto|gastar|gastara|cambio|cambiar|convierto) (?:de )?([\d.,]+)\b/.exec(s)?.[1];
     q.amount = cents(value);

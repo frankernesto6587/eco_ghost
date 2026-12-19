@@ -4,8 +4,10 @@ import { AnalyticsService } from '../../analytics/analytics.service';
 import { ApprovalsService } from '../../approvals/approvals.service';
 import { BudgetsService } from '../../budgets/budgets.service';
 import { DebtsService } from '../../debts/debts.service';
-import { Access, Configuration, json, object, scope } from '../configuration';
-import { Catalog, cleaned, context, plan, potential, Query } from './intent';
+import { Access, Configuration, json, scope } from '../configuration';
+import { Catalog, cleaned, plan, potential, Query } from './intent';
+import { activeFilters, lifespan, priorReports, recentReports } from './conversation';
+import { reportIndex } from './follow-up';
 import { combine, guidedQuestion, verifyGuidance } from './compose';
 import { Reading, ReadTool, reportTool } from '../read-catalog';
 import { QueryMemory } from './memory';
@@ -47,17 +49,21 @@ export class QueryService {
     };
   }
 
-  private async persist(a: Access, q: Query, row: AssistantContext | null, directInput?: string, candidate?: Recipe) {
+  private async persist(a: Access, q: Query, row: AssistantContext | null, composite: boolean, directInput?: string, candidate?: Recipe) {
     const {db} = this.readers;
     const {kind,filters,range,dated} = q;
+    const now = new Date();
+    const history = priorReports(a,row,now);
     // Sin mensajes, nombres, importes, resultados ni hipótesis. El identificador
     // del actor nunca se toma del JSON que guardamos.
     const payload = json({kind,filters,range,dated,role:a.role,consent:a.preference?.consentScope,
+      ...(composite && {composite:true}),
+      ...(history.length && kind !== 'purchase' && {history}),
       ...(kind==='purchase' && q.purchaseRef && {purchaseRef:q.purchaseRef}),
       consentAt:a.preference?.consentAt?.getTime(), activatedAt:a.activatedAt?.getTime(),
       ...(candidate && directInput && {recipe: candidate, recipeInput:directInput}),
       ...(directInput && a.chatId === a.telegramId && { directInput })});
-    const data = {filters:payload, expiresAt:new Date(Date.now()+15*60_000)};
+    const data = {filters:payload, expiresAt:new Date(+now+lifespan)};
     if (row) {
       const result = await db.assistantContext.updateMany({
         where:{...scope(a),id:row.id,version:row.version},data:{...data,version:{increment:1}},
@@ -82,10 +88,7 @@ export class QueryService {
       where:{orgId_userId_chatId_threadId:scope(fresh)},
     });
     const now = new Date();
-    const last = row && row.expiresAt>now && object(row.filters) && row.filters.role===fresh.role &&
-      row.filters.consent===fresh.preference?.consentScope &&
-      row.filters.consentAt===fresh.preference?.consentAt?.getTime() &&
-      row.filters.activatedAt===fresh.activatedAt?.getTime() ? context(row.filters) : undefined;
+    const last = recentReports(fresh,row,now)[reportIndex(s)]?.report;
     const data = await this.catalog(fresh, !!last?.filters.person || /deb[eo]|deudas?|persona|cobrar|por pagar|prestamo/.test(s));
     const query = plan(s, now, data, fresh.preference?.aliases, last);
     if (!query) return null;
@@ -125,15 +128,13 @@ export class QueryService {
     }
     await this.config.recheck(a);
     const partial = reports.some(report => report.partial);
-    const previous = row && row.expiresAt > now && object(row.filters) &&
-      row.filters.role === a.role && row.filters.consentAt === a.preference?.consentAt?.getTime() &&
-      row.filters.activatedAt === a.activatedAt?.getTime() && row.filters.consent === a.preference?.consentScope
-      ? validateRecipe(row.filters.recipe) : undefined;
+    const active = activeFilters(a,row,now);
+    const previous = validateRecipe(active?.recipe);
     if (!options.stateless && !primary.kind.startsWith('sim')) {
-      await this.persist(a,{...primary,purchaseRef:reports[0].purchaseRef},row,options.directInput,
+      await this.persist(a,{...primary,purchaseRef:reports[0].purchaseRef},row,queries.length > 1 || !!primary.compare,options.directInput,
         partial ? undefined : candidate);
       if (!partial && candidate?.signature && previous?.signature === candidate.signature &&
-          object(row?.filters) && row.filters.recipeInput !== options.directInput) {
+          active && active.recipeInput !== options.directInput) {
         answers.push('Puedes guardar esta consulta con /guardar mensual y repetirla con /consulta mensual.');
       }
     }

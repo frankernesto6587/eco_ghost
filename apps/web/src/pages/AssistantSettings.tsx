@@ -183,6 +183,11 @@ function Panel({ linked, orgId, orgName, userId, role }: {
             <details className={css.fold}>
               <summary>Consultas guardadas en Telegram</summary>
               <p className={css.help}>
+                Puedes continuar una consulta durante 15 minutos. Si preguntas por el gasto del mes pasado
+                convertido a USD y luego dices «¿Y este, por cuánto voy?», Eco calcula el gasto de este mes
+                hasta hoy en USD. Usa <code>/olvidar</code> para borrar el contexto temporal.
+              </p>
+              <p className={css.help}>
                 Cada consulta es personal y pertenece a una organización y a un chat, grupo o tema.
                 Eco guarda los filtros y el período. Al repetirla, calcula el resultado con los datos actuales.
               </p>
@@ -389,6 +394,10 @@ function PersonalForm({ data, busy, canConsent, onSave }: SettingsProps & {
           Eco no conserva el audio. {config.retentionHours
             ? `Guarda la transcripción hasta ${config.retentionHours} h.`
             : 'No conserva la transcripción.'} Los formularios que envíes en grupos serán visibles para sus participantes.
+        </div>
+        <div>
+          Al continuar una consulta, el modelo puede recibir el tipo de informe, la duración del período y si
+          había filtros en hasta tres consultas recientes. Eco mantiene en privado los resultados y los valores de esos filtros.
         </div>
       </div>
       <Form.Item name="consent" valuePropName="checked">

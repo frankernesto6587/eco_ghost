@@ -54,7 +54,7 @@ const data = [
 const counts = { toReview: 3, mine: { pending: 1, rejected: 1 } };
 const toolDraft = [
   '# Gastos con conversión de moneda · borrador de solo lectura',
-  'Versión eco-es-2 · market_spend · revisión humana obligatoria',
+  'Versión eco-es-3 · market_spend · revisión humana obligatoria',
   'Evidencia agregada de 3 consultas distintas con aclaración o respuesta parcial.',
   'Fuentes · apps/api/src/modules/assistant/queries/market-spend.ts',
   'Verificar los permisos, la moneda de destino y las tasas del período antes de devolver un total.',
@@ -194,7 +194,7 @@ const errors = [];
                 ],
                 metrics: outcomes.map(([event]) => ({
                   kind: event === 'REUSED' ? 'memory' : 'market_spend',
-                  version: 'eco-es-2',
+                  version: 'eco-es-3',
                   event,
                   _count: event === 'CLARIFY' ? 2 : 1,
                   _avg: { durationMs: 117 },

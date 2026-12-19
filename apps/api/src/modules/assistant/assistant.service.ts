@@ -6,7 +6,7 @@ import { seal, unseal } from '../telegram/telegram-crypto';
 import { TelegramMessage, TelegramUpdate, telegramReplyId, updateActor } from '../telegram/telegram-update';
 import { telegramAddressing, telegramCommand } from '../telegram/telegram-addressing';
 import { Batches, changesFor, noLongerAvailable } from './batches';
-import { Access, Configuration, object, ready, scope, valid } from './configuration';
+import { Access, Configuration, ready, scope, valid } from './configuration';
 import { Batch, Screen, visible } from './forms';
 import { ReviewService } from './review.service';
 import { Interactions } from './interactions';
@@ -16,6 +16,9 @@ import { Orchestrator, localInstruction, looksLikeRequest, mixedInstruction, rea
 import { Documents } from './documents';
 import { Insights } from './insights';
 import { memoryCommands, memoryRequest } from './queries/memory';
+import { activeFilters, analyticHint } from './queries/conversation';
+import { singleContinuation } from './queries/follow-up';
+import { cleaned } from './queries/intent';
 
 const commandPattern = /^\/(\w+)(?:@(\w+))?(?:\s+|$)/;
 const classic = ['start', 'conectar', 'desconectar', 'cuenta', 'balance', 'deudas', 'resumen', 'clasico'];
@@ -178,17 +181,9 @@ export class AssistantService {
     if (direct && reply && !form && !cq) {
       const row = await this.config.db.assistantContext.findFirst({
         where: { ...scope(a), expiresAt: { gt: new Date() } },
-        select: { filters: true },
       });
-      const data = row?.filters;
-      if (
-        !object(data) ||
-        data.role !== a.role ||
-        data.consent !== a.preference?.consentScope ||
-        data.consentAt !== a.preference?.consentAt?.getTime() ||
-        !Array.isArray(data.sent) ||
-        !data.sent.includes(reply)
-      ) {
+      const data = activeFilters(a,row,new Date());
+      if (!Array.isArray(data?.sent) || !data.sent.includes(reply)) {
         await send(
           'No puedo asociar esa respuesta al informe activo. Escribe un mensaje nuevo o responde a un formulario vigente.',
         );
@@ -385,8 +380,7 @@ export class AssistantService {
             await db.assistantInput.update({ where: { id: input.id }, data: { state: 'DONE', extraction: null } });
             return;
           }
-          // El proveedor recibe el turno y metadatos de pantalla. No se adjuntan el
-          // historial financiero, los catálogos ni los resultados de consultas de Eco.
+          // El contexto de una consulta nunca se mezcla con el de un formulario.
           const context = b
             ? JSON.stringify({
                 mode: screen.name ?? 'summary',
@@ -394,7 +388,7 @@ export class AssistantService {
                 field: screen.field,
                 target: screen.index === undefined ? undefined : screen.index + 1,
               })
-            : 'Sin formulario';
+            : (await analyticHint(this.config,a,text)) ?? 'Sin formulario';
           try {
             data = await this.ai.interpret(a, input, text, context);
           } catch (error) {
@@ -402,6 +396,13 @@ export class AssistantService {
             const reads = readFallback(text);
             if (!reads) throw error;
             data = { intent: 'READ', reads, operations: [] };
+          }
+          // Reunir una aclaración interrumpida por pausas y descartar altas o
+          // herramientas incompatibles propuestas para una continuación inequívoca.
+          if (!b && singleContinuation(cleaned(text)) &&
+              (data.intent !== 'READ' || data.reads?.length !== 1 || data.operations.length ||
+                (data.toolPlans?.[0]?.length ?? 0) > 1)) {
+            data = { intent:'READ', reads:[text], operations:[] };
           }
         }
         await this.config.recheck(a);

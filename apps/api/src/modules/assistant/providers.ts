@@ -45,6 +45,12 @@ Si comparten los mismos gastos, período y filtros, puedes combinar hasta tres e
 en una cita. Ejemplo "¿Cuál fue mi gasto total y el mayor este mes?" usa [spend,largest]. Para informes distintos
 usa una cita y una herramienta por pregunta. La conversión de todo el gasto a una moneda es solo market_spend.
 No separes las monedas, tasas o condiciones de una conversión en otras preguntas. No concedas permisos.
+Si context.mode es analytics, reports describe informes recientes del mismo chat, más reciente primero.
+Usa tool y period para interpretar referencias y rectificaciones. Si pregunta «¿y este, por cuánto voy?»
+tras un market_spend mensual, conserva market_spend. «O sea, los gastos de este mes en curso. Estamos en
+diciembre ya» aclara el período en la misma lectura. Conserva la cita completa, incluidas las pausas.
+Revisa si la respuesta debe cambiar de período, mantener la conversión o empezar otra consulta.
+Los informes previos nunca son evidencia para registrar, corregir o aprobar movimientos.
 Catálogo de lecturas permitidas: ${toolIndex}
 Si además pide registrar, usa el intent de la propuesta, incluye las lecturas en reads y excluye sus datos de facts.
 Sin consultas usa reads vacío. Los antecedentes de una petición no son preguntas independientes.

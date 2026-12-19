@@ -4,6 +4,7 @@ import { seal, unseal } from '../../telegram/telegram-crypto';
 import { Access, Configuration, object, scope } from '../configuration';
 import { help, Reading } from '../read-catalog';
 import { Clarify } from './period';
+import { activeFilters } from './conversation';
 import { canMatch, describe, Recipe, signature, validateRecipe } from './recipe';
 
 export const memoryCommands = ['guardar', 'consulta', 'memoria', 'herramientas'];
@@ -59,11 +60,8 @@ export class QueryMemory {
         orderBy: {messageId:'desc'}, select: {id:true, state:true},
       }),
     ]);
-    if (!row || !prior || prior.state !== 'DONE' || row.expiresAt <= new Date() || !object(row.filters)) return;
-    const data = row.filters;
-    if (data.role !== a.role || data.consent !== a.preference?.consentScope ||
-        data.consentAt !== a.preference?.consentAt?.getTime() || data.recipeInput !== prior.id ||
-        data.activatedAt !== a.activatedAt?.getTime()) return;
+    const data = activeFilters(a,row,new Date());
+    if (!data || !prior || prior.state !== 'DONE' || data.recipeInput !== prior.id) return;
     return validateRecipe(data.recipe);
   }
 

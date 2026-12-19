@@ -54,7 +54,7 @@ const opportunities = {
     'Experiencia de uso',
   ],
 } as const;
-export const TOOL_VERSION = 'eco-es-2';
+export const TOOL_VERSION = 'eco-es-3';
 export type Signal =
   keyof typeof opportunities | 'DECLINED' | 'RESOLVED' | 'EXTRACTED' | 'POSITIVE' | 'ACCEPTED' | 'FAILED' |
   'CLARIFY' | 'PARTIAL' | 'REUSED';

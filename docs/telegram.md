@@ -45,6 +45,20 @@ El atajo tradicional `700 agua` sigue disponible en el modo normal como mensaje 
 
 El formulario clásico dura quince minutos. Las categorías y subcategorías aparecen ordenadas por frecuencia de gastos aprobados. La selección final crea el gasto con `TransactionsService.create` y la política tradicional del usuario. Los botones están firmados y vinculados al formulario, usuario, organización, chat, tema y versión. Solo se intenta retirar comandos de vinculación consumidos y códigos personales expuestos. No hay borrado indiscriminado de audios ni conversaciones.
 
+## Continuar una consulta
+
+Puedes hablar o escribir en el mismo chat o tema y continuar el informe sin guardarlo. Por ejemplo, el 19 de diciembre en la zona horaria de Eco podrías tener esta conversación.
+
+| Mensaje | Qué calcula Eco |
+| --- | --- |
+| Gastos del mes pasado convertidos a USD | Noviembre completo, con la tasa de cada día |
+| ¿Y este, por cuánto voy? | Del 1 al 19 de diciembre en USD, con los mismos filtros |
+| O sea, los gastos de este mes en curso. Estamos en diciembre ya. | El mismo acumulado de diciembre, aunque el dictado incluya pausas |
+| Lo mismo en pesos | Los mismos gastos convertidos a MN |
+| Retoma el informe anterior | Vuelve a calcular el informe previo en USD |
+
+Eco mantiene hasta tres informes recientes. Cada uno caduca a los 15 minutos. Puedes borrar el contexto temporal con `/olvidar`. Cuando una fecha contradice otra, Eco pide aclararla. Para ver solo los pagos hechos en una moneda, di «solo en MN». Para ver un equivalente, pide «convertidos a MN».
+
 ## Consultas guardadas
 
 Prueba «¿Cuánto gasté el mes pasado en total en dólares incluyendo lo que pagué en MN con las tasas de cambio?». Eco usa las tasas de cada día. Muestra el total de la organización, los originales y la cobertura. Para limitarlo al autor di «mis gastos registrados por mí». «Gastos en USD» cuenta solo gastos directos en esa moneda. Si faltan valoraciones verás los datos disponibles y las fechas afectadas.

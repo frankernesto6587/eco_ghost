@@ -14,6 +14,7 @@ import { ValuationService } from '../../valuation/valuation.service';
 import { Access, Configuration, defaults, scope } from '../configuration';
 import { current, previous } from './period';
 import { QueryService } from './query.service';
+import { analyticHint } from './conversation';
 
 const url = process.env.ECO_TEST_DATABASE_URL;
 const suite = url ? describe : describe.skip;
@@ -360,6 +361,51 @@ suite('Consultas privadas con PostgreSQL',()=>{
       await db.assistantQueryMemory.deleteMany({where:{orgId,routeId}});
       await db.assistantContext.deleteMany({where:{orgId,chatId,threadId:37}});
       await db.assistantInput.deleteMany({where:{id:{in:ids.splice(0)}}});
+    });
+    it('retoma informes del mismo tema sin prolongar su vigencia ni transmitir datos privados',async()=>{
+      await answer('Gastos de ocio el mes pasado');
+      jest.setSystemTime(+reference + 8*60000);
+      await answer('Ingresos este mes');
+      const resume = 'Retoma el informe anterior';
+      const safe = await analyticHint(config,owner,resume);
+      expect(JSON.parse(safe!)).toEqual({mode:'analytics',reports:[
+        {tool:'income',period:'month',filtered:false},
+        {tool:'spend',period:'month',filtered:true},
+      ]});
+      expect(await analyticHint(config,owner,'Registra 400 pesos')).toBeUndefined();
+      expect(await answer(resume)).toMatchObject({status:'RESOLVED',text:expect.stringContaining('MN · Gastos 80.00')});
+      expect(await answer('Repite el informe anterior')).toMatchObject({status:'RESOLVED',tool:'income'});
+      const recent = JSON.parse((await analyticHint(config,owner,resume))!);
+      expect(recent.reports.map((r:{tool:string})=>r.tool)).toEqual(['income','spend','income']);
+      expect(await service.ask(owner,resume,{stateless:true})).toContain('No encuentro');
+      jest.setSystemTime(+reference + 24*60000);
+      expect(await analyticHint(config,owner,resume)).toBeUndefined();
+      expect(await answer(resume)).toMatchObject({status:'CLARIFY'});
+    });
+    it('descarta solo el informe vencido y rechaza un contexto con otra activación del destino',async()=>{
+      await answer('Gastos de ocio el mes pasado');
+      jest.setSystemTime(+reference + 8*60000);
+      await answer('Ingresos este mes');
+      jest.setSystemTime(+reference + 16*60000);
+      expect(await answer('Retoma el informe anterior')).toMatchObject({status:'CLARIFY'});
+      const text = 'Y este, ¿por cuánto voy?';
+      expect(JSON.parse((await analyticHint(config,owner,text))!).reports).toHaveLength(1);
+      const row = await db.assistantContext.findFirstOrThrow({where:scope(owner)});
+      await db.assistantContext.update({where:{id:row.id},data:{filters:{...row.filters as object,activatedAt:-1}}});
+      expect(await analyticHint(config,owner,text)).toBeUndefined();
+      expect(await answer(text)).toMatchObject({status:'CLARIFY'});
+    });
+    it('conserva el acumulado mensual dinámico al guardar un seguimiento y nunca lo aplica a otra pregunta',async()=>{
+      await answer('Gastos de ocio el mes pasado');
+      const follow = 'Y este, ¿por cuánto voy?';
+      expect(await answer(follow)).toMatchObject({status:'RESOLVED',text:expect.stringContaining('MN · Gastos 35.00')});
+      expect(await recall('/guardar acumulado')).toMatchObject({status:'RESOLVED'});
+      jest.setSystemTime(parseEntryDate('2027-01-05'));
+      expect(await recall(follow)).toBeNull();
+      expect(await answer(follow)).toMatchObject({status:'CLARIFY'});
+      const recalled = await recall('/consulta acumulado');
+      expect(recalled?.text).toContain('2027-01-01 a 2027-01-05');
+      expect(recalled?.text).toContain('Ocio');
     });
     it('guarda solo la receta cifrada, vuelve a consultar y cambia de mes incluso al expirar el contexto',async()=>{
       const key={orgId,userId,routeId};

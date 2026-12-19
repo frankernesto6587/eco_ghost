@@ -6,6 +6,7 @@ import { AlertsService } from './alerts/alerts.service';
 import { Access, Configuration, json, object, scope } from './configuration';
 import { Insights, Signal } from './insights';
 import { potential, cleaned } from './queries/intent';
+import { singleContinuation } from './queries/follow-up';
 import { purchaseQuestion } from './queries/purchase-question';
 import { normalize } from './operations';
 import { TelegramClient, TelegramError } from '../telegram/telegram.client';
@@ -89,6 +90,7 @@ function purchaseTopic(prefix: string, next: string) {
 }
 
 export function splitIntents(text: string) {
+  if (singleContinuation(cleaned(text))) return {reads:[text],writes:''};
   // Una pausa antes de la pregunta puede separar el producto de su precio.
   // No mover una orden de registro ni el importe de otra operación a la consulta.
   const clauses: string[] = [];

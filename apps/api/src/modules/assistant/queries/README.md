@@ -33,6 +33,8 @@ Los nombres son ilustrativos. Los campos identificados deben existir en la organ
 
 ## Gastos convertidos
 
+`conversation.ts` valida el alcance del contexto temporal y proyecta solo metadatos para el intérprete. `follow-up.ts` distingue entre cambiar de período, recuperar el informe anterior y corregir la unidad del resultado. `period.ts` valida los meses nombrados contra `APP_TZ`. «Este mes» conserva el mes natural. «Mes en curso», «lo que va del mes» y «¿Y este, por cuánto voy?» tras un informe mensual se limitan a hoy inclusive. El atajo correspondiente usa `este mes hasta hoy` para recalcular ambas fechas. Las continuaciones dependientes de otro informe no se reconocen como preguntas autónomas guardadas.
+
 «Gastos en USD» filtra las cuentas en esa moneda. «Gastos en MN convertidos a USD» limita el origen y solicita una unidad de presentación diferente. «Gastos en dólares incluyendo lo gastado en MN con las tasas de cambio» consolida todas las monedas. El seguimiento «¿Y este mes?» conserva los filtros. Si el destino es dudoso, se pide aclaración.
 
 `market-spend.ts` usa `flowWhere` y una instantánea con aislamiento `RepeatableRead`. La valoración se ejecuta en memoria. Para la moneda estadística coincide con el criterio de Analítica y usa `marketAmount` por fecha de gasto. La tasa manual de la organización prevalece sobre la referencia. El informe distingue estimaciones de FIFO y tasas anteriores, omite totales incompletos y señala su cobertura. El máximo es de 10.000 gastos por período y de 10.000 movimientos aprobados del libro si hay que reconstruir la valoración. Las cuentas archivadas aportan su historia.

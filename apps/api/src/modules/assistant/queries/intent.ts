@@ -7,6 +7,7 @@ import { currency } from '../capabilities';
 import { Clarify, current, parsePeriod, Period, previous, removePeriod, validPeriod } from './period';
 import { perUnit, purchaseQuestion, purchaseSubject } from './purchase-question';
 import { allCurrencies, coin, consolidation, nativeOnly, spending, validateCurrencies } from './consolidation';
+import { followUpCue, resolveTurn, verifyTurn } from './follow-up';
 
 export const kinds = [
   'spend', 'income', 'summary', 'largest', 'breakdown', 'trend', 'recurring', 'quality',
@@ -44,7 +45,7 @@ const short = /^(?:mis? |los |las )?(?:saldos?|balances?|disponible|resumen|patr
 const opening = /\b(?:amanec(?:i|imos|er|io)|(?:inicio|empezar|comenzar|principio|abrir) (?:del|el) dia|saldo (?:de )?(?:apertura|inicial)|(?:sin contar|no (?:me )?cuentes) (?:las? |los? )?(?:operaciones|movimientos|gastos) .*hoy|registrad[oa]s? hoy .*no (?:los? |las? )?cuentes)\b/;
 export function potential(s: string) {
   return !!s && !/^(?:aprueba|rechaza|registra|anota|agrega|corrige|paga|edita|guarda|borra)\b/.test(s) &&
-    (read.test(s) || short.test(s) || follow.test(s) || opening.test(s) || purchaseQuestion(s) ||
+    (read.test(s) || short.test(s) || follow.test(s) || opening.test(s) || purchaseQuestion(s) || followUpCue(s) ||
       (/^(?:(?:el )?total de|convierte(?:me)?|convertir) /.test(s) && spending.test(s)));
 }
 
@@ -201,11 +202,16 @@ function openingDates(s: string, now: Date) {
 
 export function plan(s: string, now: Date, catalog: Catalog, aliases: unknown, last?: Context): Query | null {
   if (!potential(s)) return null;
-  const prior = purchaseQuestion(s)
+  const turn = resolveTurn(s, last, now);
+  s = turn.text;
+  let prior = purchaseQuestion(s)
     ? (last?.kind === 'purchase' && (perUnit.test(s) || /^y /.test(s)) ? last : undefined)
     : follow.test(s) && !/^con cuanto/.test(s) ? last : undefined;
   const converted = consolidation(s, prior?.kind === 'spend');
   const kind = classify(converted?.filterText ?? s, prior);
+  // Una corrección del período mantiene el alcance. Un cambio de informe
+  // explícito no hereda los filtros de otra clase de operación.
+  if (turn.inherit && kind !== prior?.kind) prior = undefined;
   if (converted && kind !== 'spend') throw new Clarify('Pide la conversión para un total de gastos.');
   if (!kind) {
     if (follow.test(s) && !last && !/\d/.test(s)) throw new Clarify('Indica la consulta completa para iniciar o recuperar el contexto.');
@@ -234,13 +240,16 @@ export function plan(s: string, now: Date, catalog: Catalog, aliases: unknown, l
   const coins = converted ? (converted.currency ? [converted.currency] : []) : [...s.matchAll(coin)].map(m => currency(m[0]));
   const [first, target] = [...new Set(coins)];
   validateCurrencies(s);
-  if (converted) {
+  if (turn.target) {
+    if (turn.target === filters.currency) delete filters.reportCurrency;
+    else filters.reportCurrency = turn.target;
+  } else if (converted) {
     filters.reportCurrency = converted.reportCurrency;
     delete filters.currency;
   } else if (filters.reportCurrency && kind === 'spend' && first && !spending.test(s) &&
       !nativeOnly.test(s) && !/\b(?:solo|unicamente)\b/.test(s)) {
     throw new Clarify('¿Quieres filtrar los gastos de esa moneda o convertir todo el gasto a ella?');
-  } else if (kind !== 'spend' || first || spending.test(s) || nativeOnly.test(s)) {
+  } else if (kind !== 'spend' || first || (!turn.inherit && spending.test(s)) || nativeOnly.test(s)) {
     delete filters.reportCurrency;
   }
   if (first) filters.currency = first;
@@ -295,5 +304,6 @@ export function plan(s: string, now: Date, catalog: Catalog, aliases: unknown, l
       (s.match(/%|por ciento/g)??[]).length!==1) throw new Clarify('¿Qué porcentaje quieres reducir? Ejemplo «si reduzco gastos de ocio un 10%».');
   }
   if (kind === 'simPay' && (!/todas/.test(s) || /\d/.test(s))) throw new Clarify('La simulación admite el pago total de todas las deudas por pagar.');
+  verifyTurn(turn, q, prior, now);
   return q;
 }

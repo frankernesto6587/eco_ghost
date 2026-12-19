@@ -30,18 +30,38 @@ export const approvalsService = {
   async list(scope: 'review' | 'mine', status?: string[], cursor?: string, signal?: AbortSignal): Promise<{
     data: ApprovalItem[]; counts: ApprovalCounts; nextCursor: string | null;
   }> {
-    const { data } = await api.get('/approvals', { signal, params: { scope, cursor, ...(status?.length && { status: status.join(',') }) } });
+    const { data } = await api.get('/approvals', {
+      signal, params: { scope, cursor, includeCorrections: true, ...(status?.length && { status: status.join(',') }) },
+    });
     return data;
   },
 
   async counts(signal?: AbortSignal): Promise<ApprovalCounts> {
-    const { data } = await api.get('/approvals/counts', { signal });
+    const { data } = await api.get('/approvals/counts', { signal, params: { includeCorrections: true } });
     return data;
   },
 
   async documentProposals(signal: AbortSignal): Promise<unknown> {
     const { data } = await api.get<unknown>('/assistant/document-proposals', { signal, timeout: 8_000 });
     return data;
+  },
+
+  // Al proponer se referencia el movimiento. Al decidir se usa el id y la versión de la propuesta.
+  async proposeCorrection({ id, version }: ApprovalRef, edits: ApprovalEdits): Promise<ApprovalItem> {
+    const { data } = await api.post(`/approvals/${id}/corrections`, { version, edits });
+    return data;
+  },
+
+  async approveCorrection({ id, version }: ApprovalRef): Promise<void> {
+    await api.post(`/approvals/corrections/${id}/approve`, { version });
+  },
+
+  async rejectCorrection({ id, version }: ApprovalRef, reason: string): Promise<void> {
+    await api.post(`/approvals/corrections/${id}/reject`, { version, reason });
+  },
+
+  async withdrawCorrection({ id, version }: ApprovalRef): Promise<void> {
+    await api.post(`/approvals/corrections/${id}/withdraw`, { version });
   },
 
   async approve({ id, version }: ApprovalRef, edits?: ApprovalEdits): Promise<ApprovalItem> {

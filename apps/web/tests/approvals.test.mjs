@@ -11,9 +11,12 @@ const vite = await createServer({
 });
 after(() => vite.close());
 
-const { approvalChanges, approvedDebts, canDecide, currentSelection, batchErrors, deniedApprovalAccess, documentProposal, requiresApprovalScreen } =
+const { approvalChanges, approvedDebts, canDecide, canRejectCorrection, correctionTarget, currentSelection, batchErrors,
+  deniedApprovalAccess, documentProposal, requiresApprovalScreen, transactionChanges } =
   await vite.ssrLoadModule('/src/lib/approvals.ts');
 const { approvalsService } = await vite.ssrLoadModule('/src/services/approvals.service.ts');
+const { dashboardService } = await vite.ssrLoadModule('/src/services/dashboard.service.ts');
+const { movementDay, movementTime, editedDate } = await vite.ssrLoadModule('/src/lib/movements.ts');
 const { api } = await vite.ssrLoadModule('/src/services/api.ts');
 
 const a = { id: 'a', version: 4, aiAssisted: true, status: 'PENDING', canApprove: true, description: 'Gym' };
@@ -99,7 +102,7 @@ test('la consulta paginada transmite el cursor y la señal de cancelación', asy
       calls++;
       assert.equal(config.url, '/approvals');
       assert.equal(config.signal, controller.signal);
-      assert.deepEqual(config.params, { scope: 'review', cursor: 'b' });
+      assert.deepEqual(config.params, { scope: 'review', cursor: 'b', includeCorrections: true });
       return { data: { data: [b], nextCursor: null }, status: 200, headers: {}, statusText: 'OK', config };
     };
     const next = () => approvalsService.list('review', undefined, 'b', controller.signal);
@@ -107,6 +110,25 @@ test('la consulta paginada transmite el cursor y la señal de cancelación', asy
     controller.abort();
     await assert.rejects(next(), { code: 'ERR_CANCELED' });
     assert.equal(calls, 1);
+  } finally {
+    api.defaults.adapter = original;
+  }
+});
+
+test('panel e insignias cuentan las mismas correcciones que la bandeja web', async () => {
+  const original = api.defaults.adapter;
+  const requests = [];
+  try {
+    api.defaults.adapter = async (config) => {
+      requests.push([config.url, config.params]);
+      return { data: {}, status: 200, headers: {}, statusText: 'OK', config };
+    };
+    await approvalsService.counts();
+    await dashboardService.getOverview({ from: '2026-10-01' });
+    assert.deepEqual(requests, [
+      ['/approvals/counts', { includeCorrections: true }],
+      ['/dashboard/overview', { from: '2026-10-01', view: 'entries', includeCorrections: true }],
+    ]);
   } finally {
     api.defaults.adapter = original;
   }
@@ -137,6 +159,61 @@ test('una solicitud de IA solo se modifica desde Aprobaciones mientras está en 
   assert.ok(requiresApprovalScreen({ ...a, status: 'REJECTED' }));
   assert.ok(!requiresApprovalScreen({ ...a, status: 'APPROVED' }));
   assert.ok(!requiresApprovalScreen({ ...a, aiAssisted: false }));
+});
+
+test('el día contable manda sobre el reloj local y editar otros campos conserva la hora exacta registrada', () => {
+  const tx = { date: '2026-10-21T02:00:00.000Z', calendarDate: '2026-10-20' };
+  assert.equal(movementDay(tx).format('DD/MM/YYYY'), '20/10/2026');
+  assert.equal(editedDate(tx, '2026-10-20'), tx.date);
+  assert.equal(editedDate(tx, '2026-10-22'), '2026-10-22');
+  const local = { date: '2026-10-21T02:00:00' };
+  assert.equal(movementTime(local), '02:00');
+  assert.equal(movementTime({ ...local, calendarDate: tx.calendarDate }), '');
+  assert.equal(editedDate(local, '2026-10-21'), local.date);
+});
+
+test('solo propone cambios de un aprobado vigente y usa la versión del origen aunque se abra el destino', () => {
+  const tx = { ...a, type: 'EXPENSE', status: 'APPROVED', categoryId: 'gym', accountId: 'mn', amount: 1250 };
+  assert.deepEqual(correctionTarget(tx), { id: 'a', version: 4 });
+  for (const invalid of [
+    undefined, a, { ...tx, status: 'REJECTED' }, { ...tx, deletedAt: 'ayer' }, { ...tx, type: 'TRANSFER' },
+    ...[undefined, 0, -1, 1.5, '2'].map((version) => ({ ...tx, version })),
+  ]) assert.equal(correctionTarget(invalid), undefined);
+
+  const day = '2026-12-20';
+  const original = { description: 'Gym', date: day, amount: 1250, accountId: 'mn', categoryId: 'gym', notes: '' };
+  assert.equal(transactionChanges(tx, original, day), undefined);
+  assert.deepEqual(transactionChanges(tx, { ...original, type: 'INCOME', categoryId: null, description: '  Cuota  ', notes: 'Nota' }, day),
+    { categoryId: null, description: 'Cuota', notes: 'Nota' });
+  const pair = { ...tx, id: 'dest', version: 9, amount: 200, accountId: 'usd', type: 'EXCHANGE',
+    categoryId: null, linkedBy: { id: 'origin', version: 7, amount: 1250, accountId: 'mn' } };
+  assert.deepEqual(correctionTarget(pair), { id: 'origin', version: 7 });
+  assert.deepEqual(correctionTarget({ ...pair, linkedBy: { ...pair.linkedBy, version: undefined } }),
+    { id: 'origin', version: 9 });
+  const values = { accountId: 'mn', amount: 1250, toAccountId: 'usd', toAmount: 200 };
+  assert.equal(transactionChanges(pair, values, day), undefined);
+  assert.deepEqual(transactionChanges(pair, { ...values, amount: 1000, toAmount: 500, toAccountId: 'eur' }, day),
+    { amount: 1000, toAmount: 500, toAccountId: 'eur' });
+  assert.deepEqual(transactionChanges({ ...pair, type: 'TRANSFER' }, { ...values, amount: 1000, toAmount: 500 }, day),
+    { amount: 1000 });
+});
+
+test('una corrección siempre se decide sola y una obsoleta solo admite descarte', () => {
+  const correction = { ...a, kind: 'EXPENSE', correction: { stale: false } };
+  assert.ok(canDecide(correction));
+  assert.ok(!currentSelection([a], [correction]));
+  assert.ok(!currentSelection([a, b], [correction, b]));
+  const pdf = { entryId: a.id, version: a.version, description: 'Propuesta', notes: '', expiresAt: '2030-01-01T00:00:00Z' };
+  assert.equal(documentProposal([pdf], correction, 0), undefined);
+  for (const item of [
+    { ...correction, canApprove: false }, { ...correction, correction: { stale: true } },
+  ]) {
+    assert.ok(!canDecide(item));
+    assert.ok(canRejectCorrection(item));
+  }
+  assert.ok(!canRejectCorrection(a));
+  assert.ok(!canRejectCorrection({ ...correction, status: 'APPROVED' }));
+  assert.ok(!canRejectCorrection({ ...correction, version: 0 }));
 });
 
 test('la selección conserva las versiones y permisos revisados, sin seleccionar importes nuevos', () => {
@@ -180,6 +257,10 @@ test('el cliente envía versiones en todas las decisiones y solo referencias al 
   await approvalsService.resubmit(a);
   await approvalsService.withdraw(a);
   await approvalsService.approveBatch([a, b]);
+  await approvalsService.proposeCorrection(a, edits);
+  await approvalsService.approveCorrection(b);
+  await approvalsService.rejectCorrection(b, 'Importe incorrecto');
+  await approvalsService.withdrawCorrection(b);
   assert.deepEqual(requests, [
     ['post', '/approvals/a/approve', { version: 4 }],
     ['post', '/approvals/a/approve', { version: 4, edits }],
@@ -189,5 +270,9 @@ test('el cliente envía versiones en todas las decisiones y solo referencias al 
     ['post', '/approvals/a/resubmit', { version: 4 }],
     ['post', '/approvals/a/withdraw', { version: 4 }],
     ['post', '/approvals/batch-approve', { confirmed: true, items: [{ id: 'a', version: 4 }, { id: 'b', version: 2 }] }],
+    ['post', '/approvals/a/corrections', { version: 4, edits }],
+    ['post', '/approvals/corrections/b/approve', { version: 2 }],
+    ['post', '/approvals/corrections/b/reject', { version: 2, reason: 'Importe incorrecto' }],
+    ['post', '/approvals/corrections/b/withdraw', { version: 2 }],
   ]);
 });

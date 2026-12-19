@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { requiresApprovalScreen } from '@/lib/approvals';
 import { Button, Drawer } from 'antd';
@@ -6,9 +6,10 @@ import { Pencil } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import type { DashboardTransaction } from '@ecoghost/shared';
 import { formatAmount } from '@/lib/formatters';
-import { isPair, legs, typeLabels } from '@/lib/movements';
+import { isPair, legs, movementDay, movementTime, typeLabels } from '@/lib/movements';
 import { useValuationStatus } from '@/hooks/useValuation';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useAuthStore } from '@/store';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { valuationService } from '@/services/valuation.service';
 import { MovementAmounts, MovementIcon, MovementStatus } from './MovementRow';
@@ -21,10 +22,19 @@ export type TransactionDialog = DashboardTransaction | 'create';
 
 export default function TransactionDrawer({ value, onClose }: { value: TransactionDialog; onClose: () => void }) {
   const [editing, setEditing] = useState(false);
-  const { canWrite, canEditTx } = usePermissions();
+  const { canWrite, canEditTx, role } = usePermissions();
+  const orgId = useAuthStore((state) => state.currentOrg?.id);
+  const userId = useAuthStore((state) => state.user?.id);
+  const [openedBy] = useState({ orgId, userId, role });
+  const changed = orgId !== openedBy.orgId || userId !== openedBy.userId || role !== openedBy.role;
+  useEffect(() => {
+    if (changed) onClose();
+  }, [changed, onClose]);
   const mobile = useIsMobile();
+  if (changed) return null;
   if (value === 'create') return canWrite ? <TransactionEditor onClose={onClose} /> : null;
   const tx = value;
+  const time = movementTime(tx);
   const { origin, destination } = legs(tx);
   const reviewOnly = requiresApprovalScreen(tx);
   if (editing && canEditTx && !reviewOnly) return <TransactionEditor tx={tx} onClose={onClose} />;
@@ -55,7 +65,7 @@ export default function TransactionDrawer({ value, onClose }: { value: Transacti
         {tx.status === 'PENDING' && <p>Este movimiento no cuenta en los saldos hasta que se apruebe.</p>}
         {tx.status === 'REJECTED' && <p>{tx.rejectionReason ?? 'Este movimiento no cuenta en los saldos.'}</p>}
         <dl className={css.meta}>
-          <dt>Fecha</dt><dd>{dayjs(tx.date).format('D MMM YYYY · HH:mm')}</dd>
+          <dt>Fecha</dt><dd>{movementDay(tx).format('D MMM YYYY')}{time && ` · ${time}`}</dd>
           <dt>{destination ? 'Origen' : 'Cuenta'}</dt><dd>{origin.account.name} · {origin.account.currency}</dd>
           {destination && <><dt>Destino</dt><dd>{destination.account.name} · {destination.account.currency}</dd></>}
           {!isPair(tx.type) && <><dt>Categoría</dt><dd>{tx.category?.name ?? 'Sin categoría'}</dd></>}

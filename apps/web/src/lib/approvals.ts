@@ -1,5 +1,6 @@
 import type { ApprovalItem, ApprovalRef, BatchApprovalResult, DashboardTransaction } from '@ecoghost/shared';
 import type { ApprovalEdits } from '@/services/approvals.service';
+import { isPair, legs } from './movements';
 
 export const maxApprovals = 50;
 export const approvalRefreshMs = 30_000;
@@ -12,8 +13,13 @@ export function deniedApprovalAccess(...errors: unknown[]) {
   });
 }
 
+type ComparedLeg = Pick<ApprovalItem['from'], 'amount' | 'accountId'>;
+type ComparedEntry = Pick<ApprovalItem, 'description' | 'notes' | 'kind'> & {
+  from: ComparedLeg; to: ComparedLeg | null; category: { id: string } | null;
+};
+
 /** Centavos y día contable ya validados. Una corrección vacía no debe reenviar el envío del autor. */
-export function approvalChanges(item: ApprovalItem, values: ApprovalEdits, originalDay: string): ApprovalEdits | undefined {
+export function approvalChanges(item: ComparedEntry, values: ApprovalEdits, originalDay: string): ApprovalEdits | undefined {
   const edits: ApprovalEdits = {};
   if (values.date !== undefined && values.date !== originalDay) edits.date = values.date;
   if (values.description !== undefined && values.description.trim() !== item.description.trim()) {
@@ -32,12 +38,35 @@ export function approvalChanges(item: ApprovalItem, values: ApprovalEdits, origi
   return Object.keys(edits).length ? edits : undefined;
 }
 
+/** El filtro de cuenta puede abrir el destino, pero la solicitud siempre se refiere al origen. */
+export function correctionTarget(tx?: DashboardTransaction & { deletedAt?: string | null }): ApprovalRef | undefined {
+  if (!tx || tx.status !== 'APPROVED' || tx.deletedAt) return;
+  const { origin, destination } = legs(tx);
+  if (isPair(tx.type) && !destination) return;
+  const version = origin.version ?? tx.version;
+  if (version !== undefined && Number.isSafeInteger(version) && version > 0) return { id: origin.id, version };
+}
+
+export function transactionChanges(tx: DashboardTransaction, values: ApprovalEdits, originalDay: string) {
+  const { origin, destination } = legs(tx);
+  return approvalChanges({
+    kind: tx.type, from: origin, to: destination, category: tx.categoryId ? { id: tx.categoryId } : null,
+    description: tx.description, notes: tx.notes,
+  }, values, originalDay);
+}
+
 export function requiresApprovalScreen(tx: Pick<DashboardTransaction, 'aiAssisted' | 'status'>) {
   return tx.aiAssisted && tx.status !== 'APPROVED';
 }
 
 export function canDecide(item: ApprovalItem) {
-  return item.status === 'PENDING' && item.canApprove === true && Number.isSafeInteger(item.version) && item.version > 0;
+  return item.status === 'PENDING' && item.canApprove === true && !item.correction?.stale &&
+    Number.isSafeInteger(item.version) && item.version > 0;
+}
+
+/** Un revisor puede descartar propuestas obsoletas aunque ya no sea posible aprobarlas. */
+export function canRejectCorrection(item: ApprovalItem) {
+  return !!item.correction && item.status === 'PENDING' && Number.isSafeInteger(item.version) && item.version > 0;
 }
 
 export interface DocumentProposal {
@@ -50,7 +79,7 @@ export interface DocumentProposal {
 
 /** Una vista antigua o ambigua del PDF nunca sustituye el texto de otra solicitud. */
 export function documentProposal(rows: unknown, item: ApprovalItem, now: number): DocumentProposal | undefined {
-  if (!Array.isArray(rows) || item.kind !== 'EXPENSE' || !canDecide(item)) return;
+  if (!Array.isArray(rows) || item.correction || item.kind !== 'EXPENSE' || !canDecide(item)) return;
   const matches = rows.filter((row): row is DocumentProposal => (
     row?.entryId === item.id && row.version === item.version &&
     typeof row.description === 'string' && !!row.description.trim() &&
@@ -64,7 +93,7 @@ export function currentSelection(selected: ApprovalRef[], items: ApprovalItem[])
   if (!selected.length || selected.length > maxApprovals || new Set(selected.map((r) => r.id)).size !== selected.length) {
     return false;
   }
-  return selected.every((ref) => items.some((i) => i.id === ref.id && i.version === ref.version && canDecide(i)));
+  return selected.every((ref) => items.some((i) => !i.correction && i.id === ref.id && i.version === ref.version && canDecide(i)));
 }
 
 export function approvalRefs(items: ApprovalRef[]): ApprovalRef[] {

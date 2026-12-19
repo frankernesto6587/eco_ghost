@@ -25,6 +25,10 @@
 .footer { justify-content: flex-end; padding-block: 6px calc(6px + var(--safe-area-bottom)); }
 .footer :global(.ant-btn) { min-height: 42px; }
 .footer :global(.ant-btn-icon) { display: flex; }
+.reviewDialog { overflow-wrap: anywhere; }
+.reviewDialog p { margin-block: 6px 14px; font-size: 13px; color: var(--eco-fg2); }
+.reviewFooter :global(.ant-btn) { padding-inline: 11px; }
+.reviewFooter .review { border-color: var(--eco-accent); color: var(--eco-accent); }
 .fx {
   margin-top: 14px;
   padding: 16px;
@@ -69,6 +73,9 @@
   .split { grid-template-columns: minmax(0, 1fr) 140px; }
   .split :global(.ant-picker) { min-height: 46px; }
   .footer :global(.ant-btn) { flex: 1; padding-inline: 8px; }
+  .reviewFooter { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
+  .reviewFooter .review { grid-row: 2; grid-column: 1 / -1; }
+  .reviewFooter :global(.ant-btn), .reviewDialog :global(.ant-modal-footer .ant-btn) { min-height: 44px; }
 }
 @media (max-width: 359px) {
   .split { grid-template-columns: minmax(0, 1fr); gap: 0; }

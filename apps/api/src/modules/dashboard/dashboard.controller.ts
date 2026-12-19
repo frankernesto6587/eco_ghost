@@ -5,8 +5,9 @@ import { DashboardService } from './dashboard.service';
 import { Role } from '@prisma/client';
 import { CurrentUser, OrgId, OrgRole } from '../../common/decorators';
 import { RolesGuard } from '../../common/guards';
+import { CorrectionVisibilityDto } from '../approvals/dto';
 
-export class DashboardQueryDto {
+export class DashboardQueryDto extends CorrectionVisibilityDto {
   @ApiPropertyOptional({ enum: ['entries', 'legs'] })
   @IsOptional()
   @IsIn(['entries', 'legs'])
@@ -37,6 +38,6 @@ export class DashboardController {
     @OrgRole() role: Role,
     @Query() query: DashboardQueryDto,
   ) {
-    return this.dashboardService.getOverview(orgId, { userId, role }, query.from, query.to, query.view);
+    return this.dashboardService.getOverview(orgId, { userId, role }, query.from, query.to, query.view, query.includeCorrections);
   }
 }

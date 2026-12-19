@@ -1,4 +1,22 @@
 import type { DashboardTransaction, TransactionLeg } from '@ecoghost/shared';
+import dayjs from 'dayjs';
+
+type MovementDate = Pick<DashboardTransaction, 'date' | 'calendarDate'>;
+
+export function movementDay(tx: MovementDate) {
+  return dayjs(tx.calendarDate ?? tx.date);
+}
+
+/** Mostrar una hora local junto a otro día haría que la entrada pareciera posterior o anterior. */
+export function movementTime(tx: MovementDate) {
+  const local = dayjs(tx.date);
+  return tx.calendarDate && tx.calendarDate !== local.format('YYYY-MM-DD') ? '' : local.format('HH:mm');
+}
+
+/** Conservar el instante exacto al editar otros campos. Un cambio de día se interpreta en APP_TZ. */
+export function editedDate(tx: MovementDate, selectedDay: string) {
+  return movementDay(tx).format('YYYY-MM-DD') === selectedDay ? tx.date : selectedDay;
+}
 
 export const typeLabels = {
   INCOME: 'Ingreso',

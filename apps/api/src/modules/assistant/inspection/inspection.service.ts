@@ -109,6 +109,7 @@ function auditDelta(snapshot: unknown, accountIds: ReadonlySet<string>) {
 const actions: Record<string, string> = {
   UPDATE: 'Editado', BULK_UPDATE: 'Editado en lote', DELETE: 'Eliminado', BULK_DELETE: 'Eliminado en lote',
   RESTORE: 'Restaurado', APPROVE: 'Aprobado', EDIT_PENDING: 'Solicitud corregida',
+  APPROVE_CORRECTION: 'Corrección aprobada',
 };
 
 @Injectable()
@@ -254,7 +255,8 @@ export class InspectionService {
       const row = references.get(log.entityId)!;
       const who = log.userId === a.userId ? 'tú' : 'otro miembro';
       changes.push(dayKey(log.createdAt) + ' · ' + actions[log.action] + ' · ' + who + ' · ' + line(row));
-      if (log.action !== 'UPDATE' || !account || !object(log.changes) || row.deleted || row.pending) continue;
+      if (!['UPDATE', 'APPROVE_CORRECTION'].includes(log.action) ||
+          !account || !object(log.changes) || row.deleted || row.pending) continue;
       const before = auditDelta(log.changes.before, scope);
       const after = auditDelta(log.changes.after, scope);
       if (before === undefined || after !== row.signed || before === after) continue;

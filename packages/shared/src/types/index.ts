@@ -159,6 +159,8 @@ export interface DashboardDailyBalance {
 /** Cuenta e importe de un lado de una transferencia o cambio. */
 export interface TransactionLeg {
   id: string;
+  /** Obligatoria al proponer cambios en una operación ya contabilizada. */
+  version?: number;
   amount: number;
   accountId: string;
   account: { id: string; name: string; currency: string };
@@ -168,6 +170,8 @@ export interface TransactionLeg {
 export interface DashboardTransaction extends TransactionLeg {
   aiAssisted?: boolean;
   correctionRequested?: boolean;
+  /** Día contable de la operación en APP_TZ, independiente del navegador. */
+  calendarDate?: string;
   date: string;
   description: string;
   type: `${TransactionType}`;
@@ -266,6 +270,8 @@ export interface BatchApprovalResult {
 
 /** Una entrada de la bandeja (un par o una deuda cuentan como una) — GET /approvals */
 export interface ApprovalItem extends ApprovalRef {
+  /** La solicitud usa su propio id y versión. El movimiento original sigue contabilizado. */
+  correction?: { transactionId: string; baseVersion: number; stale: boolean; original: CorrectionValues };
   aiAssisted: boolean;
   correctionRequested: boolean;
   /** Permiso calculado para el actor actual. El servidor lo comprueba otra vez al decidir. */
@@ -290,6 +296,8 @@ export interface ApprovalItem extends ApprovalRef {
   category: { id: string; name: string; icon: string | null; color: string | null } | null;
   debt: { id: string; personName: string; description: string; type: `${DebtType}`; currency: string } | null;
 }
+
+export type CorrectionValues = Pick<ApprovalItem, 'calendarDate' | 'date' | 'description' | 'notes' | 'from' | 'to' | 'category'>;
 
 // ─── Analitica ───────────────────────────────────────────────────────
 

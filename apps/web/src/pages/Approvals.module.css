@@ -96,6 +96,50 @@
   font-size: 13px;
 }
 
+.correction {
+  padding: 3px 8px;
+  border-radius: var(--eco-radius-sm);
+  background: var(--eco-accent-weak);
+  color: var(--eco-accent);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.changes {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  color: var(--eco-fg2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.changes table {
+  width: 100%;
+  margin-top: 10px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.changes th, .changes td {
+  text-align: left;
+  vertical-align: top;
+  padding: 8px;
+  white-space: pre-wrap;
+}
+
+.changes th {
+  font-weight: 550;
+}
+
+.changes thead {
+  background: var(--eco-surface2);
+}
+
+.changes thead th:first-child { width: 24%; }
+.changes tbody tr { border-bottom: 1px solid var(--eco-line-soft); }
+.changes td:last-child { color: var(--eco-fg); font-weight: 600; }
+
 .actions {
   grid-column: 1 / -1;
   display: flex;
@@ -217,6 +261,8 @@
 }
 
 @media (max-width: 600px) {
+  .changes th, .changes td { padding: 7px 4px; }
+  .changes thead th:first-child { width: 29%; }
   .card {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -232,6 +278,11 @@
   .noteDate {
     font-size: 12px;
   }
+}
+
+@media (max-width: 359px) {
+  .changes thead th:first-child { width: 34%; }
+  .changes + .actions :global(.ant-btn) { padding-inline: 8px; font-size: 13px; }
 }
 
 .batch {

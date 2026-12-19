@@ -176,6 +176,7 @@ model Organization {
   members       OrgMember[]
   accounts      Account[]
   transactions  Transaction[]
+  transactionCorrections TransactionCorrection[]
   categories    Category[]
   debts         Debt[]
   projects      Project[]
@@ -294,6 +295,7 @@ model Transaction {
 
   tags        TransactionTag[]
   attachments Attachment[]
+  corrections TransactionCorrection[]
 
   @@index([orgId])
   @@index([orgId, date])
@@ -307,6 +309,31 @@ model Transaction {
   // Bandeja de aprobaciones
   @@index([orgId, status, createdAt])
   @@map("transactions")
+}
+
+/// Una propuesta de edición no es un asiento. Solo modifica el original al aprobarse.
+model TransactionCorrection {
+  id            String @id
+  orgId         String
+  org           Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  baseVersion   Int
+  version       Int @default(1)
+  status        TransactionStatus @default(PENDING)
+  edits         Json
+  review        Json
+  createdBy     String
+  createdAt     DateTime @default(now())
+  reviewedBy    String?
+  reviewedAt    DateTime?
+  rejectionReason String?
+  withdrawnAt   DateTime?
+
+  /// La migración añade un índice único parcial para una sola propuesta pendiente por operación.
+  @@index([orgId, status, createdAt, id])
+  @@index([transactionId])
+  @@map("transaction_corrections")
 }
 
 model Category {

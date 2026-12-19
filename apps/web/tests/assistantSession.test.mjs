@@ -97,6 +97,37 @@ test('una propuesta de PDF nunca se entrega a la sesión de otro revisor', async
   }
 });
 
+test('la corrección de un aprobado no se reintenta si cambian el usuario, rol u organización al renovar sesión', async () => {
+  const ref = { id: 'x', version: 2 };
+  for (const [change, send] of [
+    [{ user: { id: 'otra' } }, () => approvalsService.proposeCorrection(ref, { amount: 850 })],
+    [{ currentOrg: anotherOrg }, () => approvalsService.approveCorrection(ref)],
+    [{ currentOrg: { ...org, role: 'ACCOUNTANT' } }, () => approvalsService.rejectCorrection(ref, 'Revisar fecha')],
+    [{ currentOrg: anotherOrg }, () => approvalsService.withdrawCorrection(ref)],
+  ]) {
+    store.setState({ currentOrg: org, user: { id: 'persona' }, tokens: initial });
+    const started = deferred();
+    const finish = deferred();
+    const requests = [];
+    axios.defaults.adapter = async (config) => {
+      started.resolve();
+      await finish.promise;
+      return ok(config, rotated);
+    };
+    api.defaults.adapter = async (config) => {
+      requests.push(config.headers['X-Organization-Id']);
+      return expired(config);
+    };
+    const request = send();
+    await started.promise;
+    store.setState(change);
+    store.setState({ currentOrg: org, user: { id: 'persona' } });
+    finish.resolve();
+    await assert.rejects(request, axios.isCancel);
+    assert.deepEqual(requests, ['uno']);
+  }
+});
+
 test('una sesión sustituida no recibe tokens de la sesión anterior', async () => {
   const started = deferred(),
     finish = deferred();

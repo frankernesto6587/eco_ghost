@@ -1,21 +1,26 @@
-import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, ValidationPipe } from '@nestjs/common';
+import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
+import { Test } from '@nestjs/testing';
 import { randomInt, randomUUID } from 'node:crypto';
 import { Role } from '@prisma/client';
 import { computeAccountBalance } from '../../common/account-balance.util';
 import { dayKey } from '../../common/date-range.util';
 import { TelegramOrigin } from '../../common/approval-policy';
-import { COUNTED, flowWhere } from '../../common/tx-filters';
+import { Actor, COUNTED, flowWhere } from '../../common/tx-filters';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountsService } from '../accounts/accounts.service';
 import { Access, Configuration, defaults } from '../assistant/configuration';
 import { InspectionService } from '../assistant/inspection/inspection.service';
 import { SettingsController } from '../assistant/settings.controller';
 import { AuditService } from '../audit/audit.service';
+import { DashboardController } from '../dashboard/dashboard.controller';
+import { DashboardService } from '../dashboard/dashboard.service';
 import { DebtsService } from '../debts/debts.service';
 import { TelegramNotificationsService } from '../telegram/telegram-notifications.service';
 import { TransactionsService } from '../transactions/transactions.service';
 import { ValuationService } from '../valuation/valuation.service';
 import { ApprovalsService } from './approvals.service';
+import { ApprovalsController } from './approvals.controller';
 
 // Requiere una base efímera con las migraciones aplicadas. No usar DATABASE_URL por omisión.
 const url = process.env.ECO_TEST_DATABASE_URL;
@@ -492,6 +497,419 @@ suite('Aprobaciones sobre PostgreSQL', () => {
       valuation.closeMonth(orgId, userId, '2024-01'),
     ]);
     expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  });
+
+  describe('Correcciones web de movimientos aprobados', () => {
+    const principal = (): Actor => ({ userId, role: Role.OWNER });
+    const webMember = async (role: Role): Promise<Actor> => ({ userId: (await member(role)).userId, role });
+    const inbox = (actor: Actor, scope: 'mine' | 'review' = 'review') =>
+      approvals.list(orgId, actor, { scope, includeCorrections: true });
+    const original = (id: string) => db.transaction.findUniqueOrThrow({ where: { id } });
+    const correction = (id: string) => db.transactionCorrection.findUniqueOrThrow({ where: { id } });
+
+    it('recorre el flujo HTTP con permisos reales, contadores compatibles y aprobación explícita', async () => {
+      const module = await Test.createTestingModule({
+        controllers: [ApprovalsController, DashboardController],
+        providers: [
+          { provide: ApprovalsService, useValue: approvals }, { provide: PrismaService, useValue: db },
+          { provide: DashboardService, useValue: new DashboardService(db, valuation) },
+        ],
+      }).compile();
+      const adapter = new FastifyAdapter();
+      let session = (await member('ACCOUNTANT')).userId;
+      adapter.getInstance().addHook('onRequest', async req => { Object.assign(req, { user: { id: session } }); });
+      const app = module.createNestApplication<NestFastifyApplication>(adapter, { logger: false });
+      app.useGlobalPipes(new ValidationPipe({
+        transform: true, transformOptions: { enableImplicitConversion: true }, whitelist: true, forbidNonWhitelisted: true,
+      }));
+      const headers = { 'x-organization-id': orgId };
+      const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload });
+      const get = (url: string) => app.inject({ method: 'GET', url, headers });
+      try {
+        await app.init();
+        await adapter.getInstance().ready();
+        const instant = '2024-01-16T02:35:00.000Z';
+        const tx = await entries.create(orgId, userId, { ...dto(), date: instant });
+        const calendarDate = dayKey(tx.date);
+        expect((await entries.findAll(orgId, { view: 'entries' }, principal())).data)
+          .toMatchObject([{ id: tx.id, calendarDate }]);
+        const send = () => post('/approvals/' + tx.id + '/corrections', {
+          version: tx.version, edits: { amount: 4130, date: calendarDate },
+        });
+        expect((await send()).statusCode).toBe(403);
+        session = userId;
+        const sent = await send();
+        expect(sent.statusCode).toBe(201);
+        const { id, version } = sent.json<{ id: string; version: number }>();
+        expect((await get('/approvals?includeCorrections=true')).json()).toMatchObject({
+          data: [{ id, version, calendarDate, status: 'PENDING', from: { amount: 4130 },
+            correction: { original: { calendarDate, from: { amount: 6000 } } } }],
+        });
+        expect((await get('/approvals/counts')).json()).toMatchObject({ toReview: 0 });
+        expect((await get('/approvals/counts?includeCorrections=true')).json()).toMatchObject({ toReview: 1 });
+        expect((await get('/dashboard/overview?view=entries&includeCorrections=true')).json())
+          .toMatchObject({ pending: { toReview: 1 }, recentTransactions: [{ id: tx.id, calendarDate, amount: 6000 }] });
+        const decide = '/approvals/corrections/' + id + '/approve';
+        expect((await post(decide, { version, edits: { amount: 100 } })).statusCode).toBe(400);
+        expect((await post('/approvals/batch-approve', { items: [{ id, version }], confirmed: true })).json())
+          .toMatchObject({ results: [{ id, ok: false }] });
+        expect(await balance()).toBe(-6000);
+        expect((await post(decide, { version })).statusCode).toBe(201);
+        expect((await post(decide, { version })).statusCode).toBe(409);
+        expect(await balance()).toBe(-4130);
+        expect((await original(tx.id)).date.toISOString()).toBe(instant);
+        expect((await get('/approvals/counts?includeCorrections=true')).json()).toMatchObject({ toReview: 0 });
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('separa el pendiente de la operación, su saldo y su valoración FIFO incluso al rechazarlo', async () => {
+      const admin = await webMember('ADMIN');
+      await db.organization.update({ where: { id: orgId }, data: { valuationEnabled: true, reportCurrency: 'MN' } });
+      const tx = await entries.create(orgId, userId, dto());
+      const ledger = async () => {
+        await valuation.ensureFresh(orgId);
+        return {
+          rows: await db.transaction.findMany({ where: { orgId } }), balance: await balance(),
+          fifo: await db.organization.findUniqueOrThrow({
+            where: { id: orgId }, select: { valuationFingerprint: true, valuedAt: true },
+          }),
+        };
+      };
+      const before = await ledger();
+      expect(before).toMatchObject({ rows: [{ status: 'APPROVED', amount: 6000 }], balance: -6000 });
+      const p = await approvals.proposeCorrection(orgId, principal(), tx.id, { amount: 4500 }, tx.version);
+      expect(p.id).not.toBe(tx.id);
+      expect(p).toMatchObject({
+        kind: 'EXPENSE', status: 'PENDING', author: { id: userId }, canApprove: false, from: { amount: 4500 },
+        correction: { transactionId: tx.id, baseVersion: tx.version, stale: false, original: {
+          description: 'Agua', from: { accountId, amount: 6000, currency: 'MN' },
+        } },
+      });
+      expect(await ledger()).toEqual(before);
+      expect(await inbox(principal(), 'mine')).toMatchObject({
+        data: [{ id: p.id }], counts: { mine: { pending: 1, rejected: 0 } },
+      });
+      expect(await inbox(admin)).toMatchObject({
+        data: [{ id: p.id, canApprove: true }], counts: { toReview: 1, mine: { pending: 0 } },
+      });
+      expect((await inbox(admin, 'mine')).data).toEqual([]);
+      expect((await approvals.list(orgId, admin, { scope: 'review' })).data).toEqual([]);
+      expect((await approvals.counts(orgId, admin)).toReview).toBe(0);
+      expect((await approvals.counts(orgId, admin, true)).toReview).toBe(1);
+      await expect(approvals.approveCorrection(orgId, principal(), p.id, p.version)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(approvals.withdrawCorrection(orgId, admin, p.id, p.version)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(approvals.rejectCorrection(orgId, admin, p.id, ' ', p.version)).rejects.toBeInstanceOf(BadRequestException);
+      await approvals.rejectCorrection(orgId, admin, p.id, 'Importe correcto en el recibo', p.version);
+      expect(await correction(p.id)).toMatchObject({
+        status: 'REJECTED', transactionId: tx.id, reviewedBy: admin.userId, rejectionReason: 'Importe correcto en el recibo',
+      });
+      expect(await ledger()).toEqual(before);
+      expect(await inbox(admin)).toMatchObject({ data: [], counts: { toReview: 0 } });
+      expect(await inbox(principal(), 'mine')).toMatchObject({ counts: { mine: { pending: 0 } } });
+      expect(await db.notification.count({ where: { orgId, userId } })).toBe(1);
+    });
+
+    it('el autor de la propuesta puede diferir del original y una doble aprobación se aplica una sola vez', async () => {
+      const admin = await webMember('ADMIN');
+      const tx = await entries.create(orgId, userId, { ...dto(), type: 'INCOME' });
+      const category = await db.category.findFirstOrThrow({ where: { orgId } });
+      const edits = {
+        accountId: bank, categoryId: category.id, date: '2024-02-02', amount: 3000,
+        description: 'Devolución', notes: 'Comprobante revisado',
+      };
+      const p = await approvals.proposeCorrection(orgId, admin, tx.id, edits, tx.version);
+      expect(p).toMatchObject({
+        status: 'PENDING', kind: 'INCOME', author: { id: admin.userId }, description: edits.description, notes: edits.notes,
+        from: { accountId: bank, amount: 3000 }, category: { id: category.id },
+        correction: { original: { description: tx.description, category: null, notes: null } },
+      });
+      expect(await balance()).toBe(6000);
+      await expect(approvals.approveCorrection(orgId, admin, p.id, p.version)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(approvals.approveCorrection(orgId, principal(), p.id, p.version + 1)).rejects.toBeInstanceOf(ConflictException);
+      const race = await Promise.allSettled([1, 2].map(() => approvals.approveCorrection(orgId, principal(), p.id, p.version)));
+      expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(race.find((r) => r.status === 'rejected')).toMatchObject({ reason: expect.any(ConflictException) });
+      expect(await correction(p.id)).toMatchObject({
+        status: 'APPROVED', createdBy: admin.userId, reviewedBy: userId, version: p.version + 1,
+      });
+      expect(await db.auditLog.findMany({ where: { orgId, entityId: tx.id, action: 'APPROVE_CORRECTION' } }))
+        .toMatchObject([{
+          userId, metadata: { correctionId: p.id, baseVersion: tx.version },
+          changes: { before: { accountId, amount: 6000 }, after: { accountId: bank, amount: 3000 } },
+        }]);
+      const after = await original(tx.id);
+      expect(after).toMatchObject({
+        status: 'APPROVED', version: tx.version + 1, createdBy: userId, accountId: bank, categoryId: category.id,
+        amount: 3000, description: edits.description, notes: edits.notes,
+      });
+      expect(dayKey(after.date)).toBe(edits.date);
+      expect(await db.transaction.count({ where: { orgId } })).toBe(1);
+      expect(await balance()).toBe(0);
+      expect(await computeAccountBalance(db, bank, orgId)).toBe(3000);
+      expect(await db.notification.count({ where: { orgId, userId: admin.userId } })).toBe(1);
+      expect((await inbox(principal())).data).toEqual([]);
+    });
+
+    it('admite una sola propuesta simultánea, retiro y aprobación manual del revisor único', async () => {
+      const tx = await entries.create(orgId, userId, dto());
+      const propose = (amount: number) => approvals.proposeCorrection(orgId, principal(), tx.id, { amount }, tx.version);
+      const race = await Promise.allSettled([propose(4000), propose(3000)]);
+      expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(race.find((r) => r.status === 'rejected')).toMatchObject({ reason: expect.any(ConflictException) });
+      const pending = await inbox(principal());
+      expect(pending.data).toHaveLength(1);
+      const [p] = pending.data;
+      expect(p).toMatchObject({ status: 'PENDING', canApprove: true });
+      await expect(approvals.withdrawCorrection(orgId, principal(), p.id, p.version + 1)).rejects.toBeInstanceOf(ConflictException);
+      await approvals.withdrawCorrection(orgId, principal(), p.id, p.version);
+      expect((await correction(p.id)).withdrawnAt).toBeInstanceOf(Date);
+      expect((await inbox(principal(), 'mine')).data).toEqual([]);
+      expect(await balance()).toBe(-6000);
+      const next = await propose(5000);
+      expect(next.id).not.toBe(p.id);
+      await expect(approvals.approveCorrection(orgId, principal(), p.id, p.version)).rejects.toBeInstanceOf(ConflictException);
+      expect(await balance()).toBe(-6000);
+      await approvals.approveCorrection(orgId, principal(), next.id, next.version);
+      expect(await balance()).toBe(-5000);
+    });
+
+    it('exige una versión aprobada y preserva la trazabilidad de la solicitud privada de IA', async () => {
+      const direct = { chatId: telegramId, threadId: 0 };
+      await db.assistantRoute.create({ data: { ...direct, orgId, privateUserId: userId } });
+      const source = await origin(owner(), 'SENDING', undefined, direct);
+      const tx = await entries.create(orgId, userId, dto(), source);
+      const propose = (version: number) => approvals.proposeCorrection(orgId, principal(), tx.id, { amount: 4000 }, version);
+      await expect(propose(tx.version)).rejects.toBeInstanceOf(ConflictException);
+      const approved = await approvals.approve(orgId, principal(), tx.id, { amount: 5000 }, tx.version);
+      await expect(propose(tx.version)).rejects.toBeInstanceOf(ConflictException);
+      const p = await propose(approved.version);
+      const sent = () => db.telegramOutbox.count({ where: { orgId, entryId: tx.id } });
+      expect(await sent()).toBe(2);
+      expect(await balance()).toBe(-5000);
+      await approvals.approveCorrection(orgId, principal(), p.id, p.version);
+      expect(await original(tx.id)).toMatchObject({
+        status: 'APPROVED', amount: 4000, aiAssisted: true, source: 'telegram', aiOperationId: source.aiOperationId,
+        originalSnapshot: { amount: 6000 }, version: approved.version + 1,
+      });
+      expect(await sent()).toBe(3);
+      expect(notifications.notify).not.toHaveBeenCalled();
+      expect(notifications.notifyPending).not.toHaveBeenCalled();
+    });
+
+    it('rechaza DTO inválidos, versiones omitidas y decisiones fuera de la web en la capa de negocio', async () => {
+      const tx = await entries.create(orgId, userId, dto());
+      const edits = { amount: 4500 };
+      const invalid = { ...edits, type: 'INCOME' as const };
+      await expect(approvals.proposeCorrection(orgId, principal(), tx.id, { date, notes: '' }, tx.version))
+        .rejects.toBeInstanceOf(BadRequestException);
+      await expect(approvals.proposeCorrection(orgId, principal(), tx.id, { date: tx.date.toISOString() }, tx.version))
+        .rejects.toBeInstanceOf(BadRequestException);
+      await expect(approvals.proposeCorrection(orgId, principal(), tx.id, invalid, tx.version))
+        .rejects.toBeInstanceOf(BadRequestException);
+      await expect(approvals.proposeCorrection(orgId, principal(), tx.id, { amount: 0.5 }, tx.version))
+        .rejects.toBeInstanceOf(BadRequestException);
+      await expect(approvals.proposeCorrection(orgId, principal(), tx.id, { toAmount: 1 }, tx.version))
+        .rejects.toBeInstanceOf(BadRequestException);
+      // Invocación de un cliente sin tipado que no pasó por el controlador HTTP.
+      await expect(Reflect.apply(approvals.proposeCorrection, approvals, [orgId, principal(), tx.id, edits]))
+        .rejects.toBeInstanceOf(BadRequestException);
+      await expect(approvals.proposeCorrection(orgId, owner(), tx.id, edits, tx.version)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(await db.transactionCorrection.count({ where: { orgId } })).toBe(0);
+      const p = await approvals.proposeCorrection(orgId, principal(), tx.id, edits, tx.version);
+      await expect(Reflect.apply(approvals.approveCorrection, approvals, [orgId, principal(), p.id]))
+        .rejects.toBeInstanceOf(BadRequestException);
+      await expect(Reflect.apply(approvals.rejectCorrection, approvals, [orgId, principal(), p.id, 'Revisar']))
+        .rejects.toBeInstanceOf(BadRequestException);
+      await expect(Reflect.apply(approvals.withdrawCorrection, approvals, [orgId, principal(), p.id]))
+        .rejects.toBeInstanceOf(BadRequestException);
+      await expect(approvals.approveCorrection(orgId, owner(), p.id, p.version)).rejects.toBeInstanceOf(ForbiddenException);
+      expect((await inbox(owner())).data).toEqual([]);
+      expect((await correction(p.id)).status).toBe('PENDING');
+      expect(await balance()).toBe(-6000);
+    });
+
+    it.each(['archivada', 'con otra moneda'])('impide aplicar una corrección si la nueva cuenta queda %s', async (state) => {
+      const tx = await entries.create(orgId, userId, dto());
+      const p = await approvals.proposeCorrection(orgId, principal(), tx.id, { accountId: bank }, tx.version);
+      const accounts = new AccountsService(db, notifications);
+      if (state === 'archivada') await accounts.remove(orgId, bank);
+      else await accounts.update(orgId, bank, { currency: 'USD' });
+      await expect(approvals.approveCorrection(orgId, principal(), p.id, p.version))
+        .rejects.toBeInstanceOf(state === 'archivada' ? BadRequestException : ConflictException);
+      expect((await correction(p.id)).status).toBe('PENDING');
+      expect(await original(tx.id)).toMatchObject({ accountId, version: tx.version });
+      expect(await balance()).toBe(-6000);
+      expect(await computeAccountBalance(db, bank, orgId)).toBe(0);
+    });
+
+    it.each(['review', 'mine'] as const)('pagina %s tras retirar la corrección que servía de cursor entre altas', async (scope) => {
+      const tx = await entries.create(orgId, userId, dto());
+      const p = await approvals.proposeCorrection(orgId, principal(), tx.id, { amount: 4500 }, tx.version);
+      const { createdAt } = await correction(p.id);
+      const direction = scope === 'review' ? 1 : -1;
+      await db.transaction.createMany({ data: Array.from({ length: 201 }, (_, n) => ({
+        orgId, accountId, createdBy: userId, description: 'Alta ' + n, type: 'EXPENSE' as const,
+        status: 'PENDING' as const, amount: 100, date: createdAt,
+        createdAt: new Date(+createdAt + direction * (n < 199 ? -1000 : 1000)),
+      })) });
+      const first = await inbox(principal(), scope);
+      expect(first.data).toHaveLength(200);
+      expect(first.nextCursor).toBe(p.id);
+      expect(first.counts).toMatchObject({ toReview: 202, mine: { pending: 202 } });
+      await approvals.withdrawCorrection(orgId, principal(), p.id, p.version);
+      const second = await approvals.list(orgId, principal(), { scope, includeCorrections: true, cursor: p.id });
+      expect(second.data).toHaveLength(2);
+      expect(second.nextCursor).toBeNull();
+      expect(second.counts).toMatchObject({ toReview: 201, mine: { pending: 201 } });
+      expect(new Set([...first.data, ...second.data].map((t) => t.id)).size).toBe(202);
+    });
+
+    it.each([Role.ACCOUNTANT, Role.VIEWER])('comprueba el rol vigente al bajar a un administrador a %s', async (role) => {
+      const admin = await webMember('ADMIN');
+      const tx = await entries.create(orgId, userId, dto());
+      await db.orgMember.update({ where: { userId_orgId: { userId: admin.userId, orgId } }, data: { role } });
+      await expect(approvals.proposeCorrection(orgId, admin, tx.id, { amount: 1 }, tx.version))
+        .rejects.toBeInstanceOf(ForbiddenException);
+      const p = await approvals.proposeCorrection(orgId, principal(), tx.id, { amount: 4500 }, tx.version);
+      await expect(inbox(admin)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(approvals.approveCorrection(orgId, admin, p.id, p.version)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(approvals.rejectCorrection(orgId, admin, p.id, 'Rechazo', p.version)).rejects.toBeInstanceOf(ForbiddenException);
+      expect((await correction(p.id)).status).toBe('PENDING');
+      expect(await balance()).toBe(-6000);
+    });
+
+    it('aísla correcciones y cuentas entre organizaciones del mismo propietario', async () => {
+      const other = await db.organization.create({ data: {
+        name: 'Otra QA', slug: randomUUID(), members: { create: { userId, role: 'OWNER' } },
+      } });
+      try {
+        const foreign = await db.account.create({ data: { orgId: other.id, name: 'Otra', type: 'CASH', currency: 'MN' } });
+        const tx = await entries.create(orgId, userId, dto());
+        await expect(approvals.proposeCorrection(other.id, principal(), tx.id, { amount: 1 }, tx.version))
+          .rejects.toBeInstanceOf(NotFoundException);
+        await expect(approvals.proposeCorrection(orgId, principal(), tx.id, { accountId: foreign.id }, tx.version))
+          .rejects.toBeInstanceOf(BadRequestException);
+        const p = await approvals.proposeCorrection(orgId, principal(), tx.id, { amount: 1 }, tx.version);
+        expect((await approvals.list(other.id, principal(), { scope: 'review', includeCorrections: true })).data).toEqual([]);
+        await expect(approvals.approveCorrection(other.id, principal(), p.id, p.version)).rejects.toBeInstanceOf(NotFoundException);
+        await expect(approvals.withdrawCorrection(other.id, principal(), p.id, p.version)).rejects.toBeInstanceOf(NotFoundException);
+        expect((await correction(p.id)).status).toBe('PENDING');
+        expect(await balance()).toBe(-6000);
+      } finally {
+        await db.organization.delete({ where: { id: other.id } });
+      }
+    });
+
+    it.each(['TRANSFER', 'EXCHANGE'] as const)('corrige un par %s de forma atómica desde la pierna que recibe', async (type) => {
+      const exchange = type === 'EXCHANGE';
+      const toAccountId = exchange ? usd : bank;
+      const tx = await entries.create(orgId, userId, { ...dto(), type, toAccountId, ...(exchange && { toAmount: 15 }) });
+      const propose = (id: string) => approvals.proposeCorrection(orgId, principal(), id,
+        { amount: 8000, ...(exchange && { toAmount: 20 }) }, tx.version);
+      await expect(approvals.proposeCorrection(orgId, principal(), tx.id, { toAccountId: exchange ? bank : usd }, tx.version))
+        .rejects.toBeInstanceOf(BadRequestException);
+      const p = await propose(tx.linkedTransactionId!);
+      expect(p).toMatchObject({
+        kind: type, from: { accountId, amount: 8000 }, to: { accountId: toAccountId, amount: exchange ? 20 : 8000 },
+        correction: { transactionId: tx.id, original: { from: { amount: 6000 }, to: { amount: exchange ? 15 : 6000 } } },
+      });
+      await expect(propose(tx.id)).rejects.toBeInstanceOf(ConflictException);
+      expect((await inbox(principal())).counts.toReview).toBe(1);
+      expect(await balance()).toBe(-6000);
+      expect(await computeAccountBalance(db, toAccountId, orgId)).toBe(exchange ? 15 : 6000);
+      await approvals.approveCorrection(orgId, principal(), p.id, p.version);
+      expect(await db.transaction.count({ where: { orgId } })).toBe(2);
+      expect(await original(tx.id)).toMatchObject({ status: 'APPROVED', linkedTransactionId: tx.linkedTransactionId, version: tx.version + 1 });
+      expect(await original(tx.linkedTransactionId!)).toMatchObject({ status: 'APPROVED', version: tx.version + 1 });
+      expect(await balance()).toBe(-8000);
+      expect(await computeAccountBalance(db, toAccountId, orgId)).toBe(exchange ? 20 : 8000);
+    });
+
+    it('no sustituye los dólares revisados por euros aunque el cambio siga teniendo dos monedas distintas', async () => {
+      const tx = await entries.create(orgId, userId, { ...dto(), type: 'EXCHANGE', toAccountId: usd, toAmount: 15 });
+      const target = await db.account.create({ data: { orgId, type: 'BANK', name: 'Destino', currency: 'USD' } });
+      const p = await approvals.proposeCorrection(orgId, principal(), tx.id, { toAccountId: target.id }, tx.version);
+      expect(p.to).toMatchObject({ accountId: target.id, currency: 'USD', amount: 15 });
+      await new AccountsService(db, notifications).update(orgId, target.id, { currency: 'EUR' });
+      await expect(approvals.approveCorrection(orgId, principal(), p.id, p.version)).rejects.toBeInstanceOf(ConflictException);
+      expect((await correction(p.id)).status).toBe('PENDING');
+      expect(await original(tx.linkedTransactionId!)).toMatchObject({ accountId: usd, version: tx.version });
+      expect(await computeAccountBalance(db, target.id, orgId)).toBe(0);
+      expect(await balance()).toBe(-6000);
+      expect(await computeAccountBalance(db, usd, orgId)).toBe(15);
+    });
+
+    it('al corregir el principal de una deuda respeta los abonos y recalcula el estado solo al aprobar', async () => {
+      const debt = await debts.create(orgId, userId, {
+        accountId, date, type: 'PAYABLE', totalAmount: 10000, description: 'Préstamo', personName: 'QA',
+      });
+      await debts.addPayment(orgId, userId, debt.id, { accountId, date, amount: 3000 });
+      const tx = await original(debt.entryId);
+      const current = () => db.debt.findUniqueOrThrow({ where: { id: debt.id } });
+      const propose = (amount: number) => approvals.proposeCorrection(orgId, principal(), tx.id, { amount }, tx.version);
+      await expect(propose(2000)).rejects.toBeInstanceOf(BadRequestException);
+      const p = await propose(3000);
+      expect(p).toMatchObject({ kind: 'DEBT_CREATE', debt: { id: debt.id }, status: 'PENDING' });
+      expect(await current()).toMatchObject({ totalAmount: 10000, paidAmount: 3000, status: 'PARTIAL', approvalStatus: 'APPROVED' });
+      expect(await balance()).toBe(7000);
+      await approvals.approveCorrection(orgId, principal(), p.id, p.version);
+      expect(await current()).toMatchObject({ totalAmount: 3000, paidAmount: 3000, status: 'PAID', approvalStatus: 'APPROVED' });
+      expect(await balance()).toBe(0);
+    });
+
+    it.each(['RECEIVABLE', 'PAYABLE'] as const)('revalida capacidad al corregir un pago %s con otro pago pendiente', async (type) => {
+      const debt = await debts.create(orgId, userId, { accountId, date, type, totalAmount: 10000, description: 'Préstamo', personName: 'QA' });
+      const payment = await debts.addPayment(orgId, userId, debt.id, { accountId, date, amount: 2000 });
+      const paid = async () => (await db.debt.findUniqueOrThrow({ where: { id: debt.id } })).paidAmount;
+      const p = await approvals.proposeCorrection(orgId, principal(), payment.id, { amount: 7000 }, payment.version);
+      expect(p).toMatchObject({ kind: 'DEBT_PAYMENT', status: 'PENDING' });
+      const accountant = await webMember('ACCOUNTANT');
+      await db.orgMember.update({
+        where: { userId_orgId: { orgId, userId: accountant.userId } }, data: { autoApprove: false },
+      });
+      const other = await debts.addPayment(orgId, accountant.userId, debt.id, { accountId, date, amount: 4000 });
+      expect(other.status).toBe('PENDING');
+      await expect(approvals.approveCorrection(orgId, principal(), p.id, p.version)).rejects.toBeInstanceOf(BadRequestException);
+      expect((await correction(p.id)).status).toBe('PENDING');
+      expect(await paid()).toBe(2000);
+      expect(await balance()).toBe(type === 'RECEIVABLE' ? -8000 : 8000);
+      await approvals.withdraw(orgId, accountant, other.id, other.version);
+      await approvals.approveCorrection(orgId, principal(), p.id, p.version);
+      expect(await paid()).toBe(7000);
+      expect(await balance()).toBe(type === 'RECEIVABLE' ? -3000 : 3000);
+      expect(await db.transaction.count({ where: flowWhere({ orgId }) })).toBe(0);
+    });
+
+    it.each(['edición', 'eliminación'])('marca obsoleta la propuesta tras una %s del original en otra sesión', async (action) => {
+      const tx = await entries.create(orgId, userId, dto());
+      const p = await approvals.proposeCorrection(orgId, principal(), tx.id, { amount: 4500 }, tx.version);
+      if (action === 'edición') await entries.update(orgId, tx.id, userId, { amount: 2500 });
+      else await entries.remove(orgId, tx.id, userId, 'Comprobante anulado');
+      expect((await inbox(principal())).data).toMatchObject([{
+        id: p.id, canApprove: false, correction: { stale: true, original: { from: { amount: 6000 } } },
+      }]);
+      await expect(approvals.approveCorrection(orgId, principal(), p.id, p.version))
+        .rejects.toBeInstanceOf(action === 'edición' ? ConflictException : NotFoundException);
+      expect((await correction(p.id)).status).toBe('PENDING');
+      expect(await balance()).toBe(action === 'edición' ? -2500 : 0);
+      expect(await db.transaction.count({ where: { orgId } })).toBe(1);
+    });
+
+    it.each([['2024-01-15', '2024-02-15'], ['2024-02-15', '2024-01-15']])(
+      'protege ambos períodos al mover la fecha de %s a %s', async (from, to) => {
+        const tx = await entries.create(orgId, userId, { ...dto(), date: from });
+        const propose = () => approvals.proposeCorrection(orgId, principal(), tx.id, { date: to }, tx.version);
+        const p = await propose();
+        await valuation.closeMonth(orgId, userId, '2024-01');
+        await expect(approvals.approveCorrection(orgId, principal(), p.id, p.version)).rejects.toBeInstanceOf(ConflictException);
+        await approvals.withdrawCorrection(orgId, principal(), p.id, p.version);
+        await expect(propose()).rejects.toBeInstanceOf(ConflictException);
+        expect(dayKey((await original(tx.id)).date)).toBe(from);
+        expect(await balance()).toBe(-6000);
+      },
+    );
   });
 
   it('mantiene el canal clásico de Telegram y la web con su política habitual', async () => {

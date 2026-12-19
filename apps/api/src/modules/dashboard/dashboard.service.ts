@@ -4,6 +4,7 @@ import { resolveRange, dayKey, dayLabels, toDayLabel } from '../../common/date-r
 import { computeAccountBalances } from '../../common/account-balance.util';
 import { Role, TransactionStatus } from '@prisma/client';
 import { Actor, COUNTED, ENTRY_HEAD, canApprove, flowWhere, visibleWhere } from '../../common/tx-filters';
+import { correctionCounts } from '../approvals/corrections';
 import { ValuationService } from '../valuation/valuation.service';
 
 @Injectable()
@@ -51,7 +52,9 @@ export class DashboardService {
     };
   }
 
-  async getOverview(orgId: string, actor: Actor, from?: string, to?: string, view: 'entries' | 'legs' = 'legs') {
+  async getOverview(
+    orgId: string, actor: Actor, from?: string, to?: string, view: 'entries' | 'legs' = 'legs', includeCorrections = false,
+  ) {
     const now = new Date();
     // Fronteras del rango en APP_TZ. `rangeEnd` es EXCLUSIVO: se compara con `lt`.
     const range = resolveRange(toDayLabel(from), toDayLabel(to));
@@ -168,7 +171,7 @@ export class DashboardService {
         account: true,
         ...(view === 'entries' && {
           linkedTransaction: {
-            select: { id: true, amount: true, accountId: true, account: { select: { id: true, name: true, currency: true } } },
+            select: { id: true, version: true, amount: true, accountId: true, account: { select: { id: true, name: true, currency: true } } },
           },
         }),
       },
@@ -243,15 +246,16 @@ export class DashboardService {
     // las propias (para quien anota).
     const entries = (status: TransactionStatus, extra = {}) =>
       this.prisma.transaction.count({ where: { orgId, deletedAt: null, status, ...ENTRY_HEAD, ...extra } });
-    const [toReview, minePending, mineRejected] = await Promise.all([
+    const [toReview, minePending, mineRejected, edits] = await Promise.all([
       canApprove(actor.role) ? entries(TransactionStatus.PENDING) : 0,
       actor.role === Role.VIEWER ? 0 : entries(TransactionStatus.PENDING, { createdBy: actor.userId }),
       actor.role === Role.VIEWER ? 0 : entries(TransactionStatus.REJECTED, { createdBy: actor.userId }),
+      includeCorrections ? correctionCounts(this.prisma, orgId, actor) : { total: 0, mine: 0 },
     ]);
 
     return {
       report: await this.report(orgId, startOfMonth, rangeEnd),
-      pending: { toReview, mine: { pending: minePending, rejected: mineRejected } },
+      pending: { toReview: toReview + edits.total, mine: { pending: minePending + edits.mine, rejected: mineRejected } },
       totalBalance,
       rangeBalance,
       balance30dAgo,
@@ -261,7 +265,9 @@ export class DashboardService {
       pendingDebtsReceivable,
       pendingDebtsPayable,
       activeProjects,
-      recentTransactions,
+      recentTransactions: view === 'entries'
+        ? recentTransactions.map(t => ({ ...t, calendarDate: dayKey(t.date) }))
+        : recentTransactions,
       dailyBalance,
     };
   }

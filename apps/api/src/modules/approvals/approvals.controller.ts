@@ -4,7 +4,10 @@ import { Role } from '@prisma/client';
 import { CurrentUser, OrgId, OrgRole, Roles } from '../../common/decorators';
 import { RolesGuard } from '../../common/guards';
 import { ApprovalsService } from './approvals.service';
-import { ApprovalQueryDto, ApprovalVersionDto, ApproveDto, BatchApproveDto, EditApprovalDto, RejectDto } from './dto';
+import {
+  ApprovalQueryDto, ApprovalVersionDto, ApproveDto, BatchApproveDto, CorrectionVersionDto,
+  CorrectionVisibilityDto, EditApprovalDto, ProposeCorrectionDto, RejectCorrectionDto, RejectDto,
+} from './dto';
 
 @ApiTags('approvals')
 @ApiBearerAuth()
@@ -21,8 +24,41 @@ export class ApprovalsController {
 
   @Get('counts')
   @ApiOperation({ summary: 'Numeros para las insignias' })
-  counts(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role) {
-    return this.approvals.counts(orgId, { userId, role });
+  counts(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role,
+    @Query() query: CorrectionVisibilityDto) {
+    return this.approvals.counts(orgId, { userId, role }, query.includeCorrections);
+  }
+
+  @Post(':id/corrections')
+  @Roles(Role.OWNER, Role.ADMIN)
+  @ApiOperation({ summary: 'Proponer una corrección sin modificar el movimiento contabilizado' })
+  proposeCorrection(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role,
+    @Param('id') id: string, @Body() dto: ProposeCorrectionDto) {
+    return this.approvals.proposeCorrection(orgId, { userId, role }, id, dto.edits, dto.version);
+  }
+
+  @Post('corrections/:id/approve')
+  @Roles(Role.OWNER, Role.ADMIN)
+  @ApiOperation({ summary: 'Aplicar la corrección revisada al movimiento original' })
+  approveCorrection(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role,
+    @Param('id') id: string, @Body() dto: CorrectionVersionDto) {
+    return this.approvals.approveCorrection(orgId, { userId, role }, id, dto.version);
+  }
+
+  @Post('corrections/:id/reject')
+  @Roles(Role.OWNER, Role.ADMIN)
+  @ApiOperation({ summary: 'Rechazar la corrección y conservar el movimiento' })
+  rejectCorrection(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role,
+    @Param('id') id: string, @Body() dto: RejectCorrectionDto) {
+    return this.approvals.rejectCorrection(orgId, { userId, role }, id, dto.reason, dto.version);
+  }
+
+  @Post('corrections/:id/withdraw')
+  @Roles(Role.OWNER, Role.ADMIN)
+  @ApiOperation({ summary: 'Retirar mi corrección pendiente sin retirar el movimiento' })
+  withdrawCorrection(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role,
+    @Param('id') id: string, @Body() dto: CorrectionVersionDto) {
+    return this.approvals.withdrawCorrection(orgId, { userId, role }, id, dto.version);
   }
 
   @Post('batch-approve')

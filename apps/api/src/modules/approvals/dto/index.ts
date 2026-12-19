@@ -1,10 +1,19 @@
-import { ApiPropertyOptional, ApiProperty, IntersectionType } from '@nestjs/swagger';
+import { ApiPropertyOptional, ApiProperty, IntersectionType, PickType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, ArrayUnique, Equals, IsArray, IsEnum, IsIn, IsInt, IsObject, IsOptional, IsString, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
 import { TransactionStatus } from '@prisma/client';
 import { UpdateTransactionDto } from '../../transactions/dto';
 
-export class ApprovalQueryDto {
+export class CorrectionVisibilityDto {
+  @ApiPropertyOptional({ description: 'Incluir solicitudes de modificación de operaciones aprobadas' })
+  @IsOptional()
+  @Transform(({ obj }) => obj.includeCorrections === 'true' ? true :
+    obj.includeCorrections === 'false' ? false : obj.includeCorrections)
+  @IsIn([true, false])
+  includeCorrections?: boolean;
+}
+
+export class ApprovalQueryDto extends CorrectionVisibilityDto {
   @ApiPropertyOptional({ description: 'Última solicitud de la página anterior' })
   @IsOptional()
   @IsString()
@@ -61,6 +70,33 @@ export class ApprovalRefDto {
   @Min(1)
   version: number;
 }
+
+// Contrato independiente de la edición normal. Ni el tipo ni la procedencia
+// de la operación pueden cambiar y siempre se exige una versión concreta.
+export class CorrectionEditsDto extends PickType(UpdateTransactionDto, [
+  'date', 'description', 'amount', 'notes', 'accountId', 'categoryId', 'toAccountId', 'toAmount',
+] as const) {
+  // Con la conversión implícita global, true se convertiría en un centavo.
+  @Transform(({ obj }) => obj.amount)
+  declare amount?: number;
+
+  @Transform(({ obj }) => obj.toAmount)
+  declare toAmount?: number;
+}
+
+export class CorrectionVersionDto extends PickType(ApprovalRefDto, ['version'] as const) {
+  @Transform(({ obj }) => obj.version)
+  declare version: number;
+}
+
+export class ProposeCorrectionDto extends CorrectionVersionDto {
+  @IsObject()
+  @ValidateNested()
+  @Type(() => CorrectionEditsDto)
+  edits: CorrectionEditsDto;
+}
+
+export class RejectCorrectionDto extends IntersectionType(CorrectionVersionDto, PickType(RejectDto, ['reason'] as const)) {}
 
 export class BatchApproveDto {
   @ApiProperty({ type: Boolean })

@@ -3,7 +3,7 @@ import { Checkbox } from 'antd';
 import dayjs from 'dayjs';
 import type { DashboardTransaction } from '@ecoghost/shared';
 import { formatAmount, formatDate } from '@/lib/formatters';
-import { accountLabel, isFlow, isPair, legs, movementLabel, typeLabels } from '@/lib/movements';
+import { accountLabel, isFlow, isPair, legs, movementDay, movementLabel, movementTime, typeLabels } from '@/lib/movements';
 import CategoryIcon from '@/components/common/CategoryIcon';
 import s from './MovementRow.module.css';
 
@@ -72,7 +72,9 @@ export function MovementAmounts({ tx, reportCurrency }: Pick<Props, 'tx' | 'repo
 }
 
 export function MovementRow({ tx, compact, reportCurrency, onOpen, checked, onSelect, onRestore, deletedAt, deleteReason, groupedByDate }: Props) {
-  const date = dayjs(tx.date);
+  const date = movementDay(tx);
+  const time = movementTime(tx);
+  const dateTime = tx.calendarDate ?? tx.date;
   const day = date.format(date.isSame(dayjs(), 'year') ? 'D MMM' : 'D MMM YY');
   const account = accountLabel(tx);
   const { origin, destination } = legs(tx);
@@ -98,12 +100,12 @@ export function MovementRow({ tx, compact, reportCurrency, onOpen, checked, onSe
         </span>
       </span>
       <span className={s.account} title={account}>{account}</span>
-      <time className={s.date} dateTime={tx.date} title={formatDate(tx.date)}>
-        {!groupedByDate && day}<span>{date.format('HH:mm')}</span>
+      <time className={s.date} dateTime={dateTime} title={formatDate(dateTime)}>
+        {!groupedByDate && day}{time && <span>{time}</span>}
       </time>
       <span className={s.value}>
         <MovementAmounts tx={tx} reportCurrency={reportCurrency} />
-        {!groupedByDate && <time className={s.mobileDate} dateTime={tx.date}>{day}</time>}
+        {!groupedByDate && <time className={s.mobileDate} dateTime={dateTime}>{day}</time>}
       </span>
       {!deletedAt && <ChevronRight className={s.arrow} aria-hidden="true" size={16} />}
     </>

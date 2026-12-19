@@ -8,7 +8,9 @@ export interface DashboardParams {
 
 export const dashboardService = {
   async getOverview(params?: DashboardParams) {
-    const { data } = await api.get<DashboardOverview>('/dashboard/overview', { params: { ...params, view: 'entries' } });
+    const { data } = await api.get<DashboardOverview>('/dashboard/overview', {
+      params: { ...params, view: 'entries', includeCorrections: true },
+    });
     return data;
   },
 };

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, App, Button, Checkbox, DatePicker, Form, Input, Modal, Segmented, Select, Spin, Tag, TreeSelect } from 'antd';
 import { FileText, Undo2 } from 'lucide-react';
+import { isCancel } from 'axios';
 import { useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
@@ -14,7 +15,7 @@ import { useAuthStore } from '@/store/auth.store';
 import { invalidateMoneyQueries } from '@/lib/invalidateMoney';
 import {
   approvalChanges, approvalRefreshMs, batchErrors, canDecide, changedApproval, currentSelection, deniedApprovalAccess, maxApprovals,
-  documentProposal, type DocumentProposal,
+  canRejectCorrection, documentProposal, type DocumentProposal,
 } from '@/lib/approvals';
 import { QueryError } from '@/components/feedback';
 import { categoriesFor, flattenCategories } from '@/lib/categoryTree';
@@ -55,6 +56,42 @@ interface EditForm {
 }
 
 type SuggestedFields = Pick<EditForm, 'description' | 'notes'>;
+
+function CorrectionSummary({ item }: { item: ApprovalItem }) {
+  if (!item.correction) return null;
+  const { original, stale } = item.correction;
+  const rows: [string, string, string][] = [];
+  const add = (label: string, before: string, after: string, changed = before !== after) => {
+    if (changed) rows.push([label, before || '—', after || '—']);
+  };
+  add('Descripción', original.description, item.description);
+  add('Fecha', dayjs(original.calendarDate ?? original.date).format('DD/MM/YYYY'), dayjs(item.calendarDate ?? item.date).format('DD/MM/YYYY'));
+  add(item.to ? 'Origen' : 'Cuenta', original.from.accountName, item.from.accountName, original.from.accountId !== item.from.accountId);
+  add('Importe', money(original.from.amount, original.from.currency), money(item.from.amount, item.from.currency));
+  if (original.to && item.to) {
+    add('Destino', original.to.accountName, item.to.accountName, original.to.accountId !== item.to.accountId);
+    if (item.kind === 'EXCHANGE') add('Recibido', money(original.to.amount, original.to.currency), money(item.to.amount, item.to.currency));
+  }
+  add('Categoría', original.category?.name ?? 'Sin categoría', item.category?.name ?? 'Sin categoría',
+    original.category?.id !== item.category?.id);
+  add('Notas', original.notes ?? '', item.notes ?? '');
+
+  return (
+    <section className={css.changes} aria-label="Cambios propuestos">
+      {stale ? (
+        <div className={css.reason}>El original cambió o ya no está disponible. Esta propuesta ya no se puede aprobar.</div>
+      ) : <div>El original sigue aprobado y cuenta en los saldos hasta que se apruebe la corrección.</div>}
+      {rows.length > 0 && (
+        <table>
+          <thead><tr><th>Campo</th><th>{stale ? 'Al enviar' : 'Original'}</th><th>Propuesta</th></tr></thead>
+          <tbody>{rows.map(([label, before, after]) => (
+            <tr key={label}><th scope="row">{label}</th><td>{before}</td><td>{after}</td></tr>
+          ))}</tbody>
+        </table>
+      )}
+    </section>
+  );
+}
 
 function PdfSuggestion({ proposal, busy }: { proposal?: DocumentProposal; busy: boolean }) {
   const form = Form.useFormInstance<EditForm>();
@@ -199,6 +236,7 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
     invalidateMoneyQueries(queryClient);
   };
   const failed = (e: unknown) => {
+    if (isCancel(e)) return;
     const err = e as { response?: { status?: number; data?: { message?: string | string[] } } };
     const m = err.response?.data?.message;
     const status = err.response?.status;
@@ -219,6 +257,14 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
     },
     onError: failed,
   });
+  const approveCorrection = useMutation({
+    mutationFn: (item: ApprovalItem) => {
+      assertRecipient(orgId, userId);
+      return approvalsService.approveCorrection(item);
+    },
+    onSuccess: () => done('Corrección aprobada. Se actualizó el movimiento original.'),
+    onError: failed,
+  });
   const batch = useMutation({
     mutationFn: (submitted: ApprovalItem[]) => approvalsService.approveBatch(submitted),
     onSuccess: (result, submitted) => {
@@ -233,10 +279,14 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
     onError: failed,
   });
   const reject = useMutation({
-    mutationFn: (item: ApprovalItem) => approvalsService.reject(item, reason.trim(), requestCorrection),
-    onSuccess: () => {
+    mutationFn: async (item: ApprovalItem) => {
+      assertRecipient(orgId, userId);
+      if (item.correction) await approvalsService.rejectCorrection(item, reason.trim());
+      else await approvalsService.reject(item, reason.trim(), requestCorrection);
+    },
+    onSuccess: (_, item) => {
       setRejecting(null);
-      done(requestCorrection ? 'Corrección solicitada' : 'Rechazado');
+      done(item.correction ? 'Corrección rechazada. El movimiento no se modificó.' : requestCorrection ? 'Corrección solicitada' : 'Rechazado');
     },
     onError: failed,
   });
@@ -254,8 +304,11 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
     onError: failed,
   });
   const withdraw = useMutation({
-    mutationFn: approvalsService.withdraw,
-    onSuccess: () => { setWithdrawing(null); done('Retirado'); },
+    mutationFn: (item: ApprovalItem) => {
+      assertRecipient(orgId, userId);
+      return item.correction ? approvalsService.withdrawCorrection(item) : approvalsService.withdraw(item);
+    },
+    onSuccess: (_, item) => { setWithdrawing(null); done(item.correction ? 'Corrección retirada' : 'Retirado'); },
     onError: failed,
   });
   const markRead = useMutation({
@@ -312,11 +365,13 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
   const notes = notesQuery.isSuccess && notesQuery.isFetchedAfterMount && readable ? notesQuery.data : [];
   const unreadIds = notes.filter((n) => !n.isRead).map((n) => n.id);
   const unread = unreadIds.length;
-  const busy = approve.isPending || batch.isPending || reject.isPending || authorEdit.isPending || resubmit.isPending || withdraw.isPending;
+  const busy = approve.isPending || approveCorrection.isPending || batch.isPending || reject.isPending ||
+    authorEdit.isPending || resubmit.isPending || withdraw.isPending;
   const validSelection = currentSelection(selected, items);
   const openItem = editing?.item ?? rejecting ?? withdrawing;
   const stale = !!openItem && !items.some((i) => i.id === openItem.id && i.version === openItem.version &&
-    i.status === openItem.status && (scope !== 'review' || canDecide(i)));
+    i.status === openItem.status && i.correction?.transactionId === openItem.correction?.transactionId &&
+    (scope !== 'review' || canDecide(i) || (rejecting && canRejectCorrection(i))));
   useEffect(() => {
     if (busy || listQuery.isLoading) return;
     if (stale || (selected.length > 0 && !validSelection) || listQuery.isError) {
@@ -413,14 +468,15 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
             return (
               <article key={item.id} className={`${css.card} ${rejected ? css.cardRejected : ''}`}>
                 <div className={css.top}>
-                  {scope === 'review' && canDecide(item) && (
+                  {scope === 'review' && !item.correction && canDecide(item) && (
                     <Checkbox checked={checked} aria-label={`Seleccionar ${item.description}`}
                       disabled={busy || (!checked && selected.length >= maxApprovals)}
                       onChange={() => setSelected((prev) => checked ? prev.filter((r) => r.id !== item.id) : [...prev, item])} />
                   )}
                   <Tag>{KIND_LABEL[item.kind]}</Tag>
+                  {item.correction && <span className={css.correction}>Corrección</span>}
                   <Tag style={{ background: rejected ? 'var(--eco-surface3)' : 'var(--eco-surface2)' }}>
-                    {item.correctionRequested ? 'Corrección solicitada' : rejected ? 'Rechazado' : 'Por aprobar'}
+                    {item.correction?.stale ? 'Desactualizada' : item.correctionRequested ? 'Corrección solicitada' : rejected ? 'Rechazado' : 'Por aprobar'}
                   </Tag>
                   {item.aiAssisted && <Tag>Asistente IA</Tag>}
                   <span className={css.desc}>{item.description}</span>
@@ -438,18 +494,35 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
                   {item.category && <span>{item.category.name}</span>}
                   {item.debt && <span>Deuda: {item.debt.personName}</span>}
                   <span>
-                    {scope === 'review' ? `Anotó ${item.author.name ?? '?'}` : 'Enviado'} {formatRelativeDate(item.submittedAt)}
+                    {scope === 'review' ? `${item.correction ? 'Propuso' : 'Anotó'} ${item.author.name ?? '?'}` : 'Enviado'} {formatRelativeDate(item.submittedAt)}
                     {item.source === 'telegram' ? ' · por Telegram' : ''}
                   </span>
                 </div>
-                {item.notes && <div className={css.comment}>{item.notes}</div>}
+                {item.notes && (!item.correction || item.correction.original.notes === item.notes) &&
+                  <div className={css.comment}>{item.notes}</div>}
+                {item.correction && <CorrectionSummary item={item} />}
                 {rejected && (
                   <div className={css.reason}>
                     {item.reviewer?.name ?? 'Revisor'} · {item.rejectionReason}
                   </div>
                 )}
                 <div className={css.actions}>
-                  {scope === 'review' && !canDecide(item) ? (
+                  {item.correction ? (
+                    scope === 'review' ? (
+                      <>
+                        {canDecide(item) ? (
+                          <Button type="primary" disabled={deciding} onClick={() => approveCorrection.mutate(item)}>
+                            Aprobar corrección
+                          </Button>
+                        ) : !item.correction.stale && <span className={css.comment}>Otra persona con permisos debe aprobar esta corrección.</span>}
+                        {canRejectCorrection(item) && (
+                          <Button danger disabled={deciding} onClick={() => openReason(item, false)}>Rechazar</Button>
+                        )}
+                      </>
+                    ) : item.status === 'PENDING' && (
+                      <Button danger disabled={busy} onClick={() => setWithdrawing(item)}>Retirar corrección</Button>
+                    )
+                  ) : scope === 'review' && !canDecide(item) ? (
                     <span className={css.comment}>Se necesita la revisión de otra persona con permiso para aprobar.</span>
                   ) : scope === 'review' ? (
                     <>
@@ -520,11 +593,14 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
         </ul>
       </Modal>
 
-      <Modal className={css.dialog} open={readable && !!withdrawing && !stale} title="Retirar envío" okText="Retirar" cancelText="Cancelar"
+      <Modal className={css.dialog} open={readable && !!withdrawing && !stale}
+        title={withdrawing?.correction ? 'Retirar corrección' : 'Retirar envío'} okText="Retirar" cancelText="Cancelar"
         confirmLoading={withdraw.isPending} okButtonProps={{ danger: true, disabled: stale }}
         onCancel={() => setWithdrawing(null)}
         onOk={() => { if (withdrawing && !stale && !busy) withdraw.mutate(withdrawing); }}>
-        «{withdrawing?.description}» se quitará de la bandeja sin afectar los saldos.
+        {withdrawing?.correction
+          ? `Se retirará la propuesta para «${withdrawing.description}». El movimiento original no se modificará.`
+          : `«${withdrawing?.description}» se quitará de la bandeja sin afectar los saldos.`}
       </Modal>
 
       <Modal
@@ -586,7 +662,7 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
       <Modal
         className={css.dialog}
         open={readable && !!rejecting && !stale}
-        title={`${requestCorrection ? 'Pedir corrección' : 'Rechazar'} · ${rejecting?.description ?? ''}`}
+        title={`${rejecting?.correction ? 'Rechazar corrección' : requestCorrection ? 'Pedir corrección' : 'Rechazar'} · ${rejecting?.description ?? ''}`}
         okText={requestCorrection ? 'Pedir corrección' : 'Rechazar'}
         okButtonProps={{ danger: !requestCorrection, disabled: stale || reason.trim().length < 3 }}
         cancelText="Cancelar"
@@ -596,7 +672,8 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
         destroyOnClose
       >
         <p style={{ color: 'var(--eco-fg3)' }}>
-          {rejecting?.author.name ?? 'El autor'} verá el motivo y podrá corregirlo y reenviarlo.
+          {rejecting?.author.name ?? 'El autor'} verá el motivo{rejecting?.correction ?
+            '. El movimiento original no se modificará.' : ' y podrá corregirlo y reenviarlo.'}
         </p>
         <Input.TextArea
           autoFocus

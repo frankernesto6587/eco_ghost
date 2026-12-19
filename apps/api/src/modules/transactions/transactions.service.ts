@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { Prisma, Role, Transaction, TransactionStatus, TransactionType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { computeAccountBalance } from '../../common/account-balance.util';
-import { parseEntryDate } from '../../common/date-range.util';
+import { dayKey, parseEntryDate } from '../../common/date-range.util';
 import { assertOrgRefs } from '../../common/org-refs.util';
 import { assertCategoryFits } from '../../common/category-kind.util';
 import { assertDebtCapacity, debtInitialType, getDebt, recomputeDebt } from '../../common/debt-balance.util';
@@ -38,9 +38,6 @@ const ALLOWED_SORT_FIELDS = ['date', 'description', 'createdAt', 'amount'];
 
 const PAIR_TYPES: TransactionType[] = ['TRANSFER', 'EXCHANGE'];
 export const isPair = (type: TransactionType) => PAIR_TYPES.includes(type);
-
-/** Campos que se copian igual en las dos piernas de un par. */
-const SHARED_FIELDS = ['date', 'description', 'notes', 'categoryId', 'projectId'] as const;
 
 /**
  * Las dos piernas de un traspaso o cambio. La que sale tiene
@@ -273,7 +270,9 @@ export class TransactionsService {
     ]);
 
     return {
-      data: transactions,
+      data: query.view === 'entries'
+        ? transactions.map(t => ({ ...t, calendarDate: dayKey(t.date) }))
+        : transactions,
       meta: {
         page,
         limit,
@@ -299,7 +298,7 @@ export class TransactionsService {
       throw new NotFoundException(`Transaction with id ${id} not found`);
     }
 
-    return transaction;
+    return { ...transaction, calendarDate: dayKey(transaction.date) };
   }
 
   /**
@@ -417,52 +416,135 @@ export class TransactionsService {
    * (para el historial) y como queda (siempre la pierna que sale, si es par).
    */
   async applyEdits(tx: Prisma.TransactionClient, orgId: string, transaction: Transaction, dto: UpdateTransactionDto) {
-    assertFinancialDto(UpdateTransactionDto, dto);
-    // Ni la fecha vieja ni la nueva pueden caer en un mes cerrado.
-    await assertOpenPeriod(tx, orgId, [transaction.date, dto.date ? parseEntryDate(dto.date) : null]);
-    const pair = isPair(transaction.type) ? await this.findPair(tx, transaction, { deletedAt: null }) : null;
-    if (isPair(transaction.type)) {
-      if (!pair) throw new BadRequestException('This transfer has lost its other side; delete it and enter it again');
-      await this.updatePair(tx, orgId, pair, dto);
-    } else {
-      await this.updateSingle(tx, orgId, transaction, dto);
+    const { out, pair, data, incData } = await this.planEdits(tx, orgId, dto, { transaction });
+    const tags = dto.tagIds === undefined ? {} : {
+      tags: {
+        deleteMany: {},
+        ...(dto.tagIds.length && { create: dto.tagIds.map((tagId) => ({ tagId })) }),
+      },
+    };
+    await tx.transaction.update({ where: { id: out.id }, data: { ...data, ...tags } });
+    if (pair && incData) {
+      await tx.transaction.update({ where: { id: pair.inc.id }, data: { ...incData, ...tags } });
+    } else if (out.debtId && out.status === 'APPROVED') {
+      await recomputeDebt(tx, out.debtId);
     }
-    const out = pair?.out ?? transaction;
     const after = await tx.transaction.findUniqueOrThrow({ where: { id: out.id }, include: TRANSACTION_INCLUDE });
     return { before: snapshot(out, pair?.inc), after, pair };
   }
 
-  private async updatePair(tx: Prisma.TransactionClient, orgId: string, { out, inc }: Pair, dto: UpdateTransactionDto) {
+  /**
+   * Proyecta una corrección sobre la cabecera aprobada y bloqueada por Aprobaciones.
+   * Ni la propuesta ni su revisión escriben aquí movimientos, deudas o valoración.
+   */
+  async previewEdits(
+    tx: Prisma.TransactionClient, orgId: string, transaction: Transaction, dto: UpdateTransactionDto,
+  ): Promise<TransactionWithRelations> {
+    const head = await tx.transaction.findFirst({
+      where: { orgId, id: transaction.id, version: transaction.version, deletedAt: null, status: 'APPROVED' },
+      include: TRANSACTION_INCLUDE,
+    });
+    const inc = head?.linkedTransaction;
+    if (!head || head.linkedBy || isPair(head.type) !== !!inc ||
+        (inc && (inc.orgId !== orgId || inc.deletedAt || inc.type !== head.type ||
+          inc.status !== head.status || inc.version !== head.version))) {
+      throw new ConflictException('El movimiento ha cambiado. Vuelve a revisar sus datos.');
+    }
+    const { data, incData } = await this.planEdits(tx, orgId, dto, { review: head });
+    const from = { ...head, ...data };
+    const to = head.linkedTransaction && incData ? { ...head.linkedTransaction, ...incData } : null;
+    const account = (leg: Pick<TransactionWithRelations, 'accountId' | 'account'>) =>
+      leg.accountId === leg.account.id ? leg.account :
+        tx.account.findFirstOrThrow({ where: { id: leg.accountId, orgId, isActive: true } });
+    const category = from.categoryId === head.categoryId ? head.category :
+      from.categoryId ? await tx.category.findFirstOrThrow({ where: { id: from.categoryId, orgId } }) : null;
+    return {
+      ...from, category, account: await account(from),
+      linkedTransaction: to ? { ...to, account: await account(to) } : null,
+    };
+  }
+
+  /** Las dos rutas comparten la validación y las mismas modificaciones escalares. */
+  private async planEdits(
+    tx: Prisma.TransactionClient, orgId: string, dto: UpdateTransactionDto,
+    target: { transaction: Transaction } | { review: TransactionWithRelations },
+  ) {
+    const review = 'review' in target ? target.review : undefined;
+    const transaction = 'transaction' in target ? target.transaction : target.review;
+    assertFinancialDto(UpdateTransactionDto, dto);
+    // El DTO parcial de edición directa admite null incluso en columnas obligatorias.
+    // Una vista previa no debe proyectar algo que luego Prisma no pueda guardar.
+    if (review && (dto.type !== undefined || dto.projectId !== undefined || dto.tagIds !== undefined ||
+        dto.debtId !== undefined || Object.entries(dto).some(([k, v]) =>
+          (k !== 'categoryId' && v === null) || (k !== 'notes' && typeof v === 'string' && !v.trim())))) {
+      throw new BadRequestException('Campos no válidos para una corrección');
+    }
+    const shared = {
+      ...(dto.date !== undefined && { date: parseEntryDate(dto.date) }),
+      ...(dto.description !== undefined && { description: dto.description }),
+      ...(dto.notes !== undefined && { notes: dto.notes }),
+      ...(dto.categoryId !== undefined && { categoryId: dto.categoryId }),
+      ...(dto.projectId !== undefined && { projectId: dto.projectId }),
+    };
+    await assertOpenPeriod(tx, orgId, [transaction.date, review?.linkedTransaction?.date, shared.date]);
+    if (isPair(transaction.type)) {
+      const pair = review?.linkedTransaction ? { out: review, inc: review.linkedTransaction } :
+        await this.findPair(tx, transaction, { deletedAt: null });
+      if (!pair) throw new BadRequestException('This transfer has lost its other side; delete it and enter it again');
+      const { from, to } = await this.planPair(tx, orgId, pair, dto, review);
+      return { out: pair.out, pair, data: { ...shared, ...from }, incData: { ...shared, ...to } };
+    }
+    const single = await this.planSingle(tx, orgId, transaction, dto, review);
+    return { out: transaction, pair: null, data: { ...shared, ...single }, incData: null };
+  }
+
+  private async planPair(
+    tx: Prisma.TransactionClient, orgId: string, { out, inc }: Pair, dto: UpdateTransactionDto,
+    review?: TransactionWithRelations,
+  ) {
     if (dto.type !== undefined && dto.type !== out.type) {
       throw new BadRequestException('The type of a transfer or exchange cannot be changed; delete it and enter it again');
     }
     if (dto.debtId) {
       throw new BadRequestException('Transfers and exchanges cannot be linked to a debt');
     }
-    await assertCategoryFits(tx, orgId, dto.categoryId, out.type);
+    const categoryId = dto.categoryId !== undefined ? dto.categoryId : review?.categoryId;
+    await assertCategoryFits(tx, orgId, categoryId, out.type);
 
     const outAccountId = dto.accountId ?? out.accountId;
     const incAccountId = dto.toAccountId ?? inc.accountId;
     if (outAccountId === incAccountId) {
       throw new BadRequestException('Source and destination accounts must be different');
     }
-    // Solo las cuentas que cambian tienen que estar activas.
+    // La edición directa admite cuentas históricas. Una propuesta exige referencias activas.
     const changed = [outAccountId, incAccountId].filter((a, i) => a !== [out.accountId, inc.accountId][i]);
-    await assertOrgRefs(tx, orgId, { accountIds: changed, categoryId: dto.categoryId, projectId: dto.projectId, tagIds: dto.tagIds });
-    const accounts = await tx.account.findMany({ where: { orgId, id: { in: [outAccountId, incAccountId] } } });
-    if (accounts.length !== 2) throw new BadRequestException('Cuenta no válida para el par');
-    const byId = new Map(accounts.map((a) => [a.id, a]));
+    const active = await assertOrgRefs(tx, orgId, {
+      accountIds: review ? [outAccountId, incAccountId] : changed, categoryId,
+      projectId: review ? review.projectId : dto.projectId, tagIds: review ? review.tags.map((t) => t.tagId) : dto.tagIds,
+    });
+    const byId = active.size === 2 ? active : new Map((await tx.account.findMany({
+      where: { orgId, id: { in: [outAccountId, incAccountId] } },
+    })).map((a) => [a.id, a]));
+    if (byId.size !== 2) throw new BadRequestException('Cuenta no válida para el par');
     this.assertPairCurrencies(out.type, byId.get(outAccountId)!, byId.get(incAccountId)!);
 
     const outAmount = dto.amount ?? out.amount;
     const incAmount = out.type === 'TRANSFER' ? outAmount : (dto.toAmount ?? inc.amount);
 
-    const shared = this.sharedData(dto);
-    await tx.transaction.update({ where: { id: out.id }, data: { ...shared, accountId: outAccountId, amount: outAmount } });
-    await tx.transaction.update({ where: { id: inc.id }, data: { ...shared, accountId: incAccountId, amount: incAmount } });
+    if (review && ((dto.toAmount !== undefined && out.type !== 'EXCHANGE') ||
+        (!dto.date && out.date.getTime() !== inc.date.getTime()))) {
+      throw new BadRequestException('Revisa los importes y la fecha del par');
+    }
+    return {
+      from: { accountId: outAccountId, amount: outAmount },
+      to: { accountId: incAccountId, amount: incAmount },
+    };
   }
 
-  private async updateSingle(tx: Prisma.TransactionClient, orgId: string, t: Transaction, dto: UpdateTransactionDto) {
+  private async planSingle(
+    tx: Prisma.TransactionClient, orgId: string, t: Transaction, dto: UpdateTransactionDto,
+    review?: TransactionWithRelations,
+  ) {
     if (dto.type !== undefined && dto.type !== t.type && !(['INCOME', 'EXPENSE'] as TransactionType[]).includes(dto.type)) {
       throw new BadRequestException('An income or expense cannot become a transfer or exchange; delete it and enter it again');
     }
@@ -479,54 +561,32 @@ export class TransactionsService {
 
     const accountChanged = dto.accountId !== undefined && dto.accountId !== t.accountId;
     const accounts = await assertOrgRefs(tx, orgId, {
-      accountIds: accountChanged ? [dto.accountId] : [],
-      categoryId: dto.categoryId,
-      projectId: dto.projectId,
+      accountIds: review ? [dto.accountId ?? t.accountId] : accountChanged ? [dto.accountId] : [],
+      categoryId: dto.categoryId !== undefined ? dto.categoryId : review?.categoryId,
+      projectId: review ? review.projectId : dto.projectId,
       debtId: dto.debtId,
-      tagIds: dto.tagIds,
+      tagIds: review ? review.tags.map((tag) => tag.tagId) : dto.tagIds,
     });
     // Al pasar de gasto a ingreso, la categoria que ya tenia tambien tiene que valer.
-    if (dto.type !== undefined || dto.categoryId !== undefined) {
+    if (review || dto.type !== undefined || dto.categoryId !== undefined) {
       await assertCategoryFits(tx, orgId, dto.categoryId !== undefined ? dto.categoryId : t.categoryId, dto.type ?? t.type);
     }
     // Un movimiento de deuda va siempre en la moneda de la deuda.
     if (debtId) {
-      const debt = await getDebt(tx, orgId, debtId, true);
+      const debt = await getDebt(tx, orgId, debtId, !review);
       if (t.status === 'APPROVED') await assertDebtCapacity(tx, debt, dto.amount ?? t.amount, t.type, t.id);
-      const account = accounts.get(dto.accountId ?? '') ?? (await tx.account.findUniqueOrThrow({ where: { id: t.accountId } }));
+      const account = accounts.get(dto.accountId ?? t.accountId) ?? (await tx.account.findUniqueOrThrow({ where: { id: t.accountId } }));
       if (account.currency !== debt.currency) {
         throw new BadRequestException(`This debt is in ${debt.currency}; the account must be in the same currency`);
       }
     }
 
-    await tx.transaction.update({
-      where: { id: t.id },
-      data: {
-        ...this.sharedData(dto),
-        ...(dto.amount !== undefined && { amount: dto.amount }),
-        ...(dto.type !== undefined && { type: dto.type }),
-        ...(dto.accountId !== undefined && { accountId: dto.accountId }),
-        ...(dto.debtId !== undefined && { debtId: dto.debtId }),
-      },
-    });
-
-    if (debtId && t.status === 'APPROVED') await recomputeDebt(tx, debtId);
-  }
-
-  /** Lo que se escribe igual en una o en las dos piernas. */
-  private sharedData(dto: UpdateTransactionDto): Prisma.TransactionUncheckedUpdateInput {
-    const data: Prisma.TransactionUncheckedUpdateInput = {};
-    for (const f of SHARED_FIELDS) {
-      if (dto[f] === undefined) continue;
-      (data as any)[f] = f === 'date' ? parseEntryDate(dto.date!) : dto[f];
-    }
-    if (dto.tagIds !== undefined) {
-      data.tags = {
-        deleteMany: {},
-        ...(dto.tagIds.length && { create: dto.tagIds.map((tagId) => ({ tagId })) }),
-      };
-    }
-    return data;
+    return {
+      ...(dto.amount !== undefined && { amount: dto.amount }),
+      ...(dto.type !== undefined && { type: dto.type }),
+      ...(dto.accountId !== undefined && { accountId: dto.accountId }),
+      ...(dto.debtId !== undefined && { debtId: dto.debtId }),
+    };
   }
 
   private async changeDeletion(

@@ -12,6 +12,7 @@ import { transactionsService, type Transaction, type TransactionFilters } from '
 import { accountsService } from '@/services/accounts.service';
 import { categoriesService } from '@/services/categories.service';
 import { invalidateMoneyQueries } from '@/lib/invalidateMoney';
+import { movementDay } from '@/lib/movements';
 import { requiresApprovalScreen } from '@/lib/approvals';
 import { normalizeAmountInput } from '@/lib/formatters';
 import { exportTransactionPage } from '@/lib/transactionCsv';
@@ -347,8 +348,8 @@ export default function TransactionsPage() {
             <ul className={r.list} aria-busy={list.isFetching}>
               {rows.map((tx, index) => (
                 <Fragment key={tx.id}>
-                  {groupDays && (index === 0 || !dayjs(tx.date).isSame(rows[index - 1].date, 'day')) && (
-                    <li className={s.day}>{dayLabel(tx.date)}</li>
+                  {groupDays && (index === 0 || !movementDay(tx).isSame(movementDay(rows[index - 1]), 'day')) && (
+                    <li className={s.day}>{dayLabel(tx.calendarDate ?? tx.date)}</li>
                   )}
                   <MovementRow tx={tx} onOpen={() => setDialog(tx)}
                     reportCurrency={!viewDeleted ? summary.data?.report?.currency : undefined}

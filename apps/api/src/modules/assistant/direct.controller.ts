@@ -1,3 +1,4 @@
+import { forgetReceipts } from '../telegram/telegram-routes';
 import { Body, ConflictException, Controller, ForbiddenException, Patch, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Prisma, Role } from '@prisma/client';
@@ -35,6 +36,7 @@ export class DirectController {
         if (!enabled) {
           if (!current || current.orgId !== orgId) return { enabled };
           const target = { orgId, userId, chatId: current.chatId, threadId: 0 };
+          await forgetReceipts(db, target);
           await db.assistantContext.deleteMany({ where: target });
           await db.assistantBatch.updateMany({
             where: { ...target, state: { in: ['ACTIVE', 'PAUSED', 'REVIEW'] } },

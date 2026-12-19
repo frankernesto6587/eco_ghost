@@ -399,11 +399,18 @@ function PersonalForm({ data, busy, canConsent, onSave }: SettingsProps & {
           Al continuar una consulta, el modelo puede recibir el tipo de informe, la duración del período y si
           había filtros en hasta tres consultas recientes. Eco mantiene en privado los resultados y los valores de esos filtros.
         </div>
+        <div>
+          <strong>PDF en el chat privado.</strong> Eco lee el PDF localmente y no conserva el archivo.{' '}
+          {config.retentionHours
+            ? 'Pregunta en el pie del PDF o por texto o audio durante los siguientes 15 minutos. Los datos extraídos se guardan cifrados durante ese plazo.'
+            : 'La retención está desactivada. Incluye la pregunta en el pie del PDF para recibir la respuesta en el momento.'}
+          {' '}Para crear borradores, escribe <code>/importar</code> en el pie del documento.
+        </div>
       </div>
       <Form.Item name="consent" valuePropName="checked">
         <Checkbox disabled={busy || (!canConsent && !personal.consent)}>
           Autorizo que el asistente envíe mis textos y audios a los modelos indicados según el modo de cada grupo o tema y en el chat directo si lo activo.
-          Para enviar un documento debo usar <code>/importar</code>.
+          Al usar <code>/importar</code>, el documento puede enviarse al modelo configurado para su lectura.
         </Checkbox>
       </Form.Item>
       <Form.Item name="compact" valuePropName="checked"><Checkbox>Usar formularios compactos en Telegram</Checkbox></Form.Item>

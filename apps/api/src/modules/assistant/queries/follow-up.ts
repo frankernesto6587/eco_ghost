@@ -1,15 +1,18 @@
 import { dayKey, resolveRange } from '../../../common/date-range.util';
 import { currency } from '../capabilities';
-import { coin, validateCurrencies } from './consolidation';
+import { coin, reportConversion, validateCurrencies } from './consolidation';
 import type { Context, Query } from './intent';
 import { Clarify, current, monthToDate, Period, removePeriod } from './period';
 
 const correction = /^(?:y )?(?:no[, ]+)?(?:o sea|es decir|me (?:refiero|referia) (?:a|al)|quise decir|queria decir|digo|mas bien|hablo de|te decia|te digo|no(?=[, ]+(?:de |en |este |el mes|los gastos)))\b[,:. ]*/;
-const repeating = /^(?:y )?(?:dime |dame |muestrame )?(?:lo mismo|igual|el mismo informe|la misma consulta)\b[, ]*/;
+const ask = /(?:dime|dame|muestrame|pasame|haz(?:me)?|manda(?:me)?|envia(?:me)?|reenviame|repite(?:me)?|quiero|quisiera|(?:(?:me )?puedes|vuelve a) (?:mandar|enviar|dar|mostrar|hacer)(?:me)?)/;
+const reference = /(?:lo mismo|igual|(?:el mismo|(?:ese|este)(?: mismo)?) (?:informe|reporte|resumen)|(?:la misma|(?:esa|esta)(?: misma)?) (?:consulta|pregunta))\b[,.: ]*/;
+const repeating = new RegExp('^(?:y |ahora )?(?:por favor[, ]+)?(?:' + ask.source + ' )?(?:exactamente )?' + reference.source);
+const conversionReference = /^(?:y |ahora )?(?:conviertelo|conviertemelo|pasalo|pasamelo|expresalo|convierte(?:me)? todo(?= (?:a|en) ))\b/;
 const progress = /\b(?:(?:por |en )?cuanto (?:voy|vamos|llevo|llevamos|va)(?: gastad[oa]s?)?|como (?:voy|vamos)|por donde (?:voy|vamos)|hasta ahora|hasta la fecha)\b/;
 const abbreviated = /^(?:y |pero |ahora )?(?:en |para )?(este|esta)(?: tambien)?$/;
 const lead = /^(?:a ver|esta vez|entonces|bueno)[, ]+(?=(?:y |para |en |este |lo mismo|lo que va |dime |por cuanto|cuanto ))/;
-const differentAction = /\b(?:registra(?!d[oa]s?\b)\w*|reporta\w*|anota\w*|apunta\w*|agrega\w*|guarda\w*|elimina\w*|borra\w*|aprueba\w*|rechaza\w*|paga\w*|corrige\w*|modifica\w*|edita\w*|avisa\w*|recuerda\w*|transfiere\w*|compre|gaste \d+|ingrese \d+)\b/;
+const differentAction = /\b(?:(?:registra|paga)(?!d[oa]s?\b)\w*|reporta\w*|anota\w*|apunta\w*|agrega\w*|guarda\w*|elimina\w*|borra\w*|aprueba\w*|rechaza\w*|corrige\w*|modifica\w*|edita\w*|avisa\w*|recuerda\w*|transfiere\w*|compre|gaste \d+|ingrese \d+)\b/;
 const repeatReport = /^(?:y )?(?:retoma|repite|vuelve a|muestra(?:me)?|dame) (?:el |la |al )?(?:informe|consulta|reporte|pregunta) (anterior|previo|previa|penultim[oa]|antepenultim[oa])$/;
 const needContext = 'Indica la consulta completa para recuperar el contexto. Por ejemplo, «gastos de este mes convertidos a USD».';
 const needPeriod = '¿De qué período hablamos? Indica el día, la semana, el mes o el año.';
@@ -35,15 +38,31 @@ function fragment(s: string) {
     .replace(/[,.]+/g,' ').replace(/\s+/g,' ').trim().replace(/^y$/,'');
 }
 
+export function sameReport(s: string) {
+  const text = s.replace(lead,'').replace(correction,'');
+  return !differentAction.test(s) && (repeating.test(text) || conversionReference.test(text));
+}
+
+export function convertedReport(s: string) {
+  if (sameReport(s)) return reportConversion(s.replace(lead,'').replace(correction,'').replace(repeating,''));
+}
+
 export function followUpCue(s: string) {
-  return !differentAction.test(s) && (correction.test(s) || repeating.test(s) || progress.test(s) || lead.test(s) ||
+  return !differentAction.test(s) && (correction.test(s) || repeating.test(s) || conversionReference.test(s) || progress.test(s) || lead.test(s) ||
     abbreviated.test(fragment(s)) || repeatReport.test(s) || /^(?:y |ahora |el anterior|el mes |este mes|lo que va |mes en curso|solo |excluye |sin |en |por |cual fue el mayor)/.test(s));
 }
 
 // Solo en frases inequívocas se puede recuperar una lectura aunque el proveedor
 // separe la pregunta por las pausas del audio o la confunda con un formulario.
 export function singleContinuation(s: string) {
-  if (!followUpCue(s) || s.length > 240 || /[;/\n]|\d/.test(s.replace(/\b20\d\d\b/g,''))) return false;
+  if (!followUpCue(s) || s.length > 700 || /[;/\n]|\d/.test(s.replace(/\b20\d\d\b/g,''))) return false;
+  try {
+    if (convertedReport(s)) return true;
+  } catch (e) {
+    if (e instanceof Clarify) return false;
+    throw e;
+  }
+  if (s.length > 240) return false;
   if (repeatReport.test(s) || abbreviated.test(fragment(s)) || (progress.test(s) && !fragment(s))) return true;
   const words = s.replace(lead,'').replace(correction,'').replace(repeating,'').replace(progress,' ').replace(coin,' ')
     .replace(/[.,]/g,' ').trim().split(/\s+/);
@@ -57,7 +76,7 @@ export function runningMonth(s: string) {
     (abbreviated.test(fragment(s)) || !fragment(s) || /\b(?:este mes|mes actual)\b/.test(s));
 }
 
-type Turn = { text: string; inherit: boolean; target?: string; monthSoFar?: boolean };
+type Turn = { text: string; inherit: boolean; target?: string; monthSoFar?: boolean; periodText?: string };
 /** Replantear la lectura con las referencias del usuario antes de resolver filtros.
  * Los identificadores y los importes nunca proceden del modelo. */
 export function resolveTurn(s: string, last: Context | undefined, now: Date): Turn {
@@ -70,9 +89,19 @@ export function resolveTurn(s: string, last: Context | undefined, now: Date): Tu
   const fix = correction.test(s);
   let text = s.replace(lead,'').replace(correction,'');
   const repeat = repeating.test(text);
-  if (repeat) {
+  if (sameReport(s)) {
     if (!last) throw new Clarify(needContext);
     text = text.replace(repeating,'');
+    const converted = reportConversion(text);
+    if (converted) {
+      if (last.kind !== 'spend' || (last.filters.side && last.filters.side !== 'EXPENSE')) {
+        throw new Clarify('Para convertir gastos, indica el informe de gastos y su período.');
+      }
+      if (last.filters.currency && converted.included.some(code => code !== last.filters.currency)) {
+        throw new Clarify('El informe anterior filtra otra moneda de origen. Indica qué gastos quieres convertir.');
+      }
+      return {text:'y el mismo informe',inherit:true,target:converted.target,periodText:text,monthSoFar:monthToDate.test(text)};
+    }
     validateCurrencies(text);
     const currencies = [...text.matchAll(coin)];
     if (currencies.length === 1 && /\b(?:en|a) $/.test(text.slice(0,currencies[0].index))) {
@@ -84,6 +113,7 @@ export function resolveTurn(s: string, last: Context | undefined, now: Date): Tu
       if (rest) throw new Clarify('Indica la moneda de destino y el período. Para otro filtro, envía una consulta aparte.');
       return {text:'y el mismo informe '+dates,inherit:true,target:currency(currencies[0][0]),monthSoFar:monthToDate.test(dates)};
     }
+    if (currencies.length > 1) throw new Clarify('Indica una sola moneda de destino para repetir el informe.');
     if (!text) text = 'el mismo informe';
   }
   const rest = fragment(s);

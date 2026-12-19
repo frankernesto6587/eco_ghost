@@ -1,3 +1,4 @@
+import { forgetReceipts } from '../telegram/telegram-routes';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
 import { newTelegramToken } from '../telegram/telegram-crypto';
@@ -122,6 +123,7 @@ export class UsersService {
       this.prisma.telegramPairingToken.deleteMany({ where: { userId } }),
       this.prisma.telegramExpenseDraft.deleteMany({ where: { userId } }),
       this.prisma.assistantRoute.deleteMany({ where: { privateUserId: userId } }),
+      forgetReceipts(this.prisma, { userId }),
       this.prisma.assistantContext.deleteMany({ where: { userId, chatId: { gt: 0n } } }),
       this.prisma.assistantBatch.updateMany({
         where: { userId, chatId: { gt: 0n }, state: { in: ['ACTIVE', 'PAUSED', 'REVIEW'] } },

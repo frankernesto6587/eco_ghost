@@ -39,6 +39,11 @@ export const approvalsService = {
     return data;
   },
 
+  async documentProposals(signal: AbortSignal): Promise<unknown> {
+    const { data } = await api.get<unknown>('/assistant/document-proposals', { signal, timeout: 8_000 });
+    return data;
+  },
+
   async approve({ id, version }: ApprovalRef, edits?: ApprovalEdits): Promise<ApprovalItem> {
     const { data } = await api.post(`/approvals/${id}/approve`, { version, edits });
     return data;

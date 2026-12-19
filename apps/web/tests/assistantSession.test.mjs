@@ -13,6 +13,7 @@ const vite = await createServer({
 const { api, assertRecipient } = await vite.ssrLoadModule('/src/services/api.ts');
 const { useAuthStore: store } = await vite.ssrLoadModule('/src/store/auth.store.ts');
 const { assistantService } = await vite.ssrLoadModule('/src/services/assistant.service.ts');
+const { approvalsService } = await vite.ssrLoadModule('/src/services/approvals.service.ts');
 const original = axios.defaults.adapter;
 const previousStorage = globalThis.localStorage;
 const org = { id: 'uno', role: 'OWNER' };
@@ -76,6 +77,21 @@ test('una lectura en vuelo no se muestra al cambiar de rol ni tras salir y volve
     const request = assistantService.settings();
     store.getState().setCurrentOrg(change);
     store.getState().setCurrentOrg(org);
+    pending.resolve();
+    await assert.rejects(request, axios.isCancel);
+  }
+});
+
+test('una propuesta de PDF nunca se entrega a la sesión de otro revisor', async () => {
+  for (const change of [{ user: { id: 'otra' } }, { currentOrg: anotherOrg }, { currentOrg: { ...org, role: 'ADMIN' } }]) {
+    const pending = deferred();
+    api.defaults.adapter = async (config) => {
+      await pending.promise;
+      return ok(config, [{ entryId: 'privado' }]);
+    };
+    const request = approvalsService.documentProposals(new AbortController().signal);
+    store.setState(change);
+    store.setState({ currentOrg: org, user: { id: 'persona' } });
     pending.resolve();
     await assert.rejects(request, axios.isCancel);
   }

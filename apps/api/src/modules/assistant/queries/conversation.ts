@@ -3,6 +3,7 @@ import { Access, Configuration, object, scope } from '../configuration';
 import { reportTool } from '../read-catalog';
 import { calendarUnit, followUpCue } from './follow-up';
 import { cleaned, context, Context } from './intent';
+import { mentionsReport } from './semantic-plan';
 
 type Recent = { report: Context; until: number };
 export const lifespan = 15 * 60_000;
@@ -44,7 +45,7 @@ export function priorReports(a: Access, row: AssistantContext | null, now: Date)
 // Solo se suministra al intérprete la forma de la conversación. Los valores
 // de los filtros, el calendario y las cifras se resuelven siempre dentro de Eco.
 export async function analyticHint(config: Configuration, a: Access, text: string) {
-  if (text.length > 700 || !followUpCue(cleaned(text))) return;
+  if (text.length > 700 || !(followUpCue(cleaned(text)) || mentionsReport(cleaned(text)))) return;
   const actor = await config.recheck(a);
   const row = await config.db.assistantContext.findUnique({
     where:{orgId_userId_chatId_threadId:scope(actor)},

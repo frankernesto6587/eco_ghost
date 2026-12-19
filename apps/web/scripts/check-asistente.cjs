@@ -90,6 +90,12 @@ const errors = [];
       const synthetic = 'sk-proj-' + 'ficticia'.repeat(5);
       let keyWrites = 0;
       let denied = false;
+      let pdfReads = 0;
+      let pdfOffline = false;
+      const pdf = {
+        entryId: base.id, version: base.version, description: 'Cuota de gimnasio',
+        notes: base.notes + '\nGimnasio · 1 × 3.000 MN', expiresAt: new Date(Date.now() + 900_000).toISOString(),
+      };
       const settings = {
         admin: true,
         ready: true,
@@ -106,7 +112,7 @@ const errors = [];
           monthlyLimitMicros: 2000000,
           dailyLimit: 50,
           expiryHours: 24,
-          retentionHours: 0,
+          retentionHours: width === 320 ? 0 : 24,
           allowedUsers: [],
         },
         personal: { consent: false, compact: false, aliases: {}, direct: false, directRouteId: null },
@@ -156,6 +162,16 @@ const errors = [];
           return route.fulfill({ status: 503, json: { message: 'Error simulado' } });
         }
         if (request.method() === 'GET') {
+          if (endpoint === 'assistant/document-proposals') {
+            pdfReads++;
+            assert.equal(request.headers()['x-organization-id'], org.id);
+            if (pdfOffline) return route.fulfill({ status: 503, json: {} });
+            return route.fulfill({ json: [
+              pdf,
+              { ...pdf, entryId: 'b', version: 6, description: 'Versión vieja del PDF' },
+              { ...pdf, entryId: 'b', version: 7, expiresAt: '2000-01-01T00:00:00Z' },
+            ] });
+          }
           const json =
             {
               'auth/me': { user, organizations: [org] },
@@ -398,6 +414,9 @@ const errors = [];
       }
       await page.getByText('Tu cuenta está vinculada a Telegram', { exact: true }).waitFor();
       await panel.getByText('Falta tu consentimiento').waitFor();
+      await panel.getByText('PDF en el chat privado.', { exact: true }).waitFor();
+      await panel.getByText(settings.config.retentionHours
+        ? /durante los siguientes 15 minutos/ : /La retención está desactivada/).waitFor();
       await verifyNoLinkPrompt();
       await panel.getByRole('checkbox', { name: /Autorizo que el asistente/ }).check();
       await panel.getByRole('button', { name: 'Añadir alias' }).click();
@@ -575,13 +594,73 @@ const errors = [];
       await page.goto('https://local.test/approvals');
       await page.getByText('Informe privado', { exact: true }).waitFor();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      await page.getByRole('button', { name: 'Corregir y aprobar' }).first().click();
-      await page.getByRole('dialog').waitFor();
+      const review = page.getByRole('button', { name: 'Corregir y aprobar' });
+      const suggestion = dialog.getByRole('region', { name: 'Sugerencia del PDF' });
+      const description = dialog.getByLabel('Descripción');
+      const notes = dialog.getByLabel('Notas');
+      const before = posts.length;
+      assert.equal(pdfReads, 0, 'Las filas y los formularios del autor no descargan sugerencias');
+      await review.first().click();
+      await suggestion.waitFor();
+      assert.equal(pdfReads, 1);
+      assert.equal(await description.inputValue(), base.description);
+      assert.equal(await notes.inputValue(), base.notes);
+      assert.equal(await dialog.getByText(/Versión vieja del PDF/).count(), 0);
+      assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      await page.screenshot({ path: resolve(output, 'eco-approval-pdf-' + width + '.png'), animations: 'disabled' });
+      await description.fill('Edición manual');
+      await suggestion.getByRole('button', { name: 'Solo descripción' }).click();
+      assert.equal(await description.inputValue(), pdf.description);
+      assert.equal(await notes.inputValue(), base.notes);
+      await dialog.getByRole('button', { name: 'Deshacer' }).click();
+      assert.equal(await description.inputValue(), 'Edición manual');
+      const useBoth = suggestion.getByRole('button', { name: 'Usar descripción y notas' });
+      await useBoth.click();
+      assert.equal(await description.inputValue(), pdf.description);
+      assert.equal(await notes.inputValue(), pdf.notes);
+      await notes.fill('Anotación posterior');
+      await dialog.getByRole('button', { name: 'Deshacer' }).click();
+      assert.equal(await notes.inputValue(), 'Anotación posterior');
+      assert.equal(await description.inputValue(), 'Edición manual');
+      await dialog.getByRole('button', { name: 'Cancelar' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await review.nth(1).click();
+      await dialog.waitFor();
+      assert.equal(await suggestion.count(), 0);
+      assert.equal(await description.inputValue(), 'Agua');
+      assert.equal(pdfReads, 1);
+      await dialog.getByRole('button', { name: 'Cancelar' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await review.first().click();
+      await suggestion.waitFor();
+      assert.equal(await description.inputValue(), base.description);
+      assert.equal(await notes.inputValue(), base.notes);
+      await useBoth.click();
+      assert.equal(posts.length, before);
+      await dialog.getByRole('button', { name: 'Aprobar', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.deepEqual(posts[before], { endpoint: 'approvals/a/approve',
+        body: { version: base.version, edits: { description: pdf.description, notes: pdf.notes } } });
+      assert.ok(await page.evaluate((value) =>
+        !JSON.stringify([localStorage,sessionStorage]).includes(value), pdf.description));
+      pdfOffline = width === 320;
+      await page.reload();
+      const pdfResponse = page.waitForResponse((res) => res.url().endsWith('/assistant/document-proposals'));
+      await review.first().click();
+      await pdfResponse;
+      if (pdfOffline) {
+        assert.equal(await suggestion.count(), 0);
+        assert.ok(await description.isEditable());
+        assert.ok(await dialog.getByRole('button', { name: 'Aprobar', exact: true }).isEnabled());
+      } else {
+        await suggestion.waitFor();
+      }
       denied = true;
       await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
       await page.getByText(/Cambió tu acceso a Aprobaciones/).waitFor();
       assert.equal(await page.getByRole('dialog').count(), 0);
       assert.equal(await page.getByText('Informe privado', { exact: true }).count(), 0);
+      assert.equal(await page.getByText(pdf.description, { exact: true }).count(), 0);
       await page.close();
       console.log(
         'OK',

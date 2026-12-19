@@ -93,7 +93,7 @@ describe('Proveedores sin tráfico de red real', () => {
     expect(JSON.parse(body.messages[1].content)).toEqual({ text, context: 'nota adicional' });
     expect(body.tools).toBeUndefined();
     expect(body.response_format.json_schema).toMatchObject({
-      name: 'eco_intents_v3', strict: true,
+      name: 'eco_intents_v4', strict: true,
       schema: { additionalProperties: false, required: expect.arrayContaining(['intent', 'reads', 'operations']) },
     });
     expect(JSON.stringify(body)).not.toContain('qa-secret');
@@ -103,7 +103,8 @@ describe('Proveedores sin tráfico de red real', () => {
     const question = '¿Cuánto gasté ayer?';
     const text = 'Tengo una diferencia de 410 pesos. Creo que pagué transporte. Apúntalo en Viajes. ' + question;
     const request = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({
-      intent: 'NEW', reads: [{ quote: question, tools: ['spend'] }], operations: [{
+      intent: 'NEW', reads: [{ quote: question, tools: ['spend'],
+        evidence: {subject:'gasté',reference:'',period:'ayer',currency:''} }], operations: [{
         target: 0, kind: 'EXPENSE', debtType: '', facts: [
           { field: 'amount', quote: '410', ambiguous: false },
           { field: 'currency', quote: 'pesos', ambiguous: false },
@@ -118,9 +119,35 @@ describe('Proveedores sin tráfico de red real', () => {
     expect(JSON.parse(body.messages[1].content).text).toBe(text);
     expect(result.reads).toEqual([question]);
     expect(result.toolPlans).toEqual([['spend']]);
+    expect(result.readEvidence).toEqual([{subject:'gasté',reference:'',period:'ayer',currency:''}]);
     expect(result.operations[0].operation).toMatchObject({
       fields: { amount: '410', description: 'transporte', category: 'Viajes' }, ambiguous: ['description'],
     });
+  });
+
+  it('recompone en local una pregunta partida sin mandar un segundo turno ni habilitar funciones externas',async()=>{
+    const first = 'De eso que me mostraste';
+    const follow = 'todo en dólares, pero del mes pasado';
+    const text = first + ', ' + follow;
+    const request = jest.spyOn(globalThis,'fetch').mockResolvedValueOnce(response({
+      intent:'READ',operations:[],reads:[
+        {quote:first,tools:['summary'],evidence:{reference:'eso que me mostraste',subject:'',period:'',currency:''}},
+        {quote:follow,tools:['market_spend'],evidence:{reference:'',subject:'',period:'mes pasado',currency:'todo en dólares'}},
+      ],
+    }));
+    const context=JSON.stringify({mode:'analytics',reports:[{tool:'spend',period:'year',filtered:true}]});
+    const {result}=await new CompatibleProvider().interpret(language,text,context);
+    expect(request).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(request.mock.calls[0][1]?.body));
+    const shape = body.response_format.json_schema.schema.properties.reads.items;
+    expect(shape.required).toEqual(['quote','tools','evidence']);
+    expect(shape.properties.evidence).toMatchObject({
+      required:['subject','reference','period','currency'],additionalProperties:false,
+    });
+    expect(JSON.parse(body.messages[1].content)).toEqual({text,context});
+    expect(body.tools).toBeUndefined();
+    expect(result).toMatchObject({intent:'READ',operations:[],reads:[text],
+      readEvidence:[{subject:'',reference:'eso que me mostraste',period:'mes pasado',currency:'todo en dólares'}]});
   });
 
   it('rechaza cargas demasiado largas, bloques de herramienta, respuestas truncadas y campos inyectados', async () => {

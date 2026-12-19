@@ -1,3 +1,4 @@
+import { forgetReceipts } from '../telegram/telegram-routes';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { OrgMember, Prisma, Role } from '@prisma/client';
 import { lockWriter } from '../../common/approval-policy';
@@ -53,6 +54,7 @@ export async function revokeMemberAccess(tx: Tx, orgId: string, actorId: string,
     where: scope,
     data: { enabled: false, version: { increment: 1 }, leaseId: null, leaseUntil: null, lastError: 'ACCESS' },
   });
+  await forgetReceipts(tx, scope);
   await tx.assistantContext.deleteMany({ where: scope });
   await tx.assistantRoute.deleteMany({ where: { orgId, privateUserId: { in: userIds } } });
   await tx.assistantBatch.updateMany({

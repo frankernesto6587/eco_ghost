@@ -10,6 +10,7 @@ import { Batches } from './batches';
 import { Interactions } from './interactions';
 import { Delivery } from './delivery';
 import { Documents } from './documents';
+import { DocumentConversation, DocumentProposalsController } from './documents/conversation';
 import { FinancialCapabilities } from './capabilities';
 import { Insights, ImprovementsController } from './insights';
 import { Orchestrator } from './orchestrator';
@@ -32,7 +33,7 @@ import { AlertsModule } from './alerts/alerts.module';
     InspectionModule,
     AlertsModule,
   ],
-  controllers: [SettingsController, OpenAIController, DirectController, ImprovementsController],
+  controllers: [SettingsController, OpenAIController, DirectController, ImprovementsController, DocumentProposalsController],
   providers: [
     AssistantService,
     AssistantAI,
@@ -41,6 +42,7 @@ import { AlertsModule } from './alerts/alerts.module';
     Interactions,
     Delivery,
     Documents,
+    DocumentConversation,
     FinancialCapabilities,
     Insights,
     Orchestrator,

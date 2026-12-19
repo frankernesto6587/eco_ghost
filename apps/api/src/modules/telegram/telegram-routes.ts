@@ -11,10 +11,20 @@ export async function disconnectOrganization(db: Prisma.TransactionClient, orgId
   await resetConsent(db, orgId);
 }
 
+// Se comparte con la limpieza periódica, /olvidar y los cambios de permisos.
+// Subir la versión evita reactivar una sugerencia con un callback en tránsito.
+export function forgetReceipts(db: Prisma.TransactionClient, scope: Prisma.AssistantInputWhereInput) {
+  return db.assistantInput.updateMany({
+    where: { ...scope, documentContext: { not: null } },
+    data: { documentContext: null, documentExpiresAt: null, documentVersion: { increment: 1 } },
+  });
+}
+
 export async function resetConsent(db: Prisma.TransactionClient, orgId: string) {
   await db.assistantPreference.updateMany({
     where: { orgId }, data: { consentAt: null, consentScope: null },
   });
+  await forgetReceipts(db, { orgId });
   await db.assistantBatch.updateMany({
     where: { orgId, state: 'REVIEW' },
     data: { state: 'REVIEW_CLOSED', screen: {}, version: { increment: 1 } },

@@ -7,7 +7,7 @@ import { AssistantSettings, Prisma, Role } from '@prisma/client';
 import { lockWriter } from '../../common/approval-policy';
 import { CurrentUser, OrgId, Roles } from '../../common/decorators';
 import { RolesGuard } from '../../common/guards';
-import { groupRoutes, resetConsent } from '../telegram/telegram-routes';
+import { forgetReceipts, groupRoutes, resetConsent } from '../telegram/telegram-routes';
 import { normalize } from './operations';
 import {
   Configuration, Model, Selection, Settings, aliases, organizationCatalog, defaults, json, object,
@@ -172,9 +172,11 @@ export class SettingsController {
       const changed = !previous || previous.retentionHours !== config.retentionHours ||
         PROVIDERS.some((key) => !object(previous.providers) || previous.providers[key] !== providers[key]);
       if (!config.enabled || changed) await resetConsent(db, orgId);
-      else if (allowedUsers.length) await db.assistantPreference.updateMany({
-        where: { orgId, userId: { notIn: allowedUsers } }, data: { consentAt: null, consentScope: null },
-      });
+      else if (allowedUsers.length) {
+        const excluded = { orgId, userId: { notIn: allowedUsers } };
+        await db.assistantPreference.updateMany({ where: excluded, data: { consentAt: null, consentScope: null } });
+        await forgetReceipts(db, excluded);
+      }
       await db.auditLog.create({ data: {
         orgId, userId, action: 'ASSISTANT_CONFIGURE', entity: 'AssistantSettings', entityId: orgId,
         changes: json({ ...config, allowedUsers: allowedUsers.length }),
@@ -211,6 +213,7 @@ export class SettingsController {
       const record = await db.assistantPreference.upsert({
         where: { orgId_userId: { orgId, userId } }, create: { ...data, orgId, userId }, update: data,
       });
+      await forgetReceipts(db, { orgId, userId });
       await db.auditLog.create({ data: {
         orgId, userId, action: 'ASSISTANT_PREFERENCES', entity: 'AssistantPreference', entityId: record.id,
         metadata: { consent, consentScope, compact, aliases: Object.keys(entries).length },

@@ -5,9 +5,11 @@ import { ApprovalsService } from '../../approvals/approvals.service';
 import { BudgetsService } from '../../budgets/budgets.service';
 import { DebtsService } from '../../debts/debts.service';
 import { Access, Configuration, json, scope } from '../configuration';
+import type { ReadEvidence } from '../operations';
 import { Catalog, cleaned, plan, potential, Query } from './intent';
 import { activeFilters, lifespan, priorReports, recentReports } from './conversation';
-import { reportIndex } from './follow-up';
+import { reportIndex, sameReport } from './follow-up';
+import { alignPeriod, groundRead, mentionsReport, verifyRead } from './semantic-plan';
 import { combine, guidedQuestion, verifyGuidance } from './compose';
 import { Reading, ReadTool, reportTool } from '../read-catalog';
 import { QueryMemory } from './memory';
@@ -15,7 +17,7 @@ import { recipe, Recipe, materialize, validateRecipe } from './recipe';
 import { Clarify } from './period';
 import { Readers, Reports } from './reports';
 
-type Options = { stateless?: boolean; directInput?: string; tools?: ReadTool[]; saveable?: boolean };
+type Options = { stateless?: boolean; directInput?: string; tools?: ReadTool[]; saveable?: boolean; evidence?: ReadEvidence };
 const conflict = 'Recibí otra consulta a la vez. Repite la pregunta completa para evitar mezclar filtros.';
 
 @Injectable()
@@ -78,26 +80,62 @@ export class QueryService {
     }
   }
 
-  private async prepare(a: Access, text: string, stateless: boolean, tools: ReadTool[] = []) {
+  private async prepare(a: Access, text: string, stateless: boolean, tools: ReadTool[] = [], evidence?: ReadEvidence) {
     const fresh = await this.config.recheck(a);
     if (text.length > 700) throw new Clarify('Acorta la consulta a un máximo de 700 caracteres.');
     const original = cleaned(text);
-    const s = guidedQuestion(original, tools, potential(original));
-    if (!potential(s)) return null;
+    const aligned = alignPeriod(original,evidence);
+    const s = guidedQuestion(aligned, tools, potential(aligned));
+    const recognized = potential(s);
+    if (!recognized && !evidence) return null;
     const row = stateless ? null : await this.readers.db.assistantContext.findUnique({
       where:{orgId_userId_chatId_threadId:scope(fresh)},
     });
     const now = new Date();
-    const last = recentReports(fresh,row,now)[reportIndex(s)]?.report;
+    const recent = recentReports(fresh,row,now);
+    const last = recent[reportIndex(s)]?.report;
+    const explicit = mentionsReport(original) && !sameReport(original) && !reportIndex(original);
+    if ((sameReport(original) || explicit) && activeFilters(fresh,row,now)?.composite) {
+      throw new Clarify('El informe tenía varias partes. Indica qué total y qué período quieres retomar.');
+    }
     const data = await this.catalog(fresh, !!last?.filters.person || /deb[eo]|deudas?|persona|cobrar|por pagar|prestamo/.test(s));
-    const query = plan(s, now, data, fresh.preference?.aliases, last);
+    let query: Query | null = null;
+    let failure: Clarify | undefined;
+    if (recognized) {
+      try {
+        query = plan(s,now,data,fresh.preference?.aliases,last);
+        if (query) verifyGuidance(query,tools,aligned,s);
+      } catch (e) {
+        if (!(e instanceof Clarify)) throw e;
+        query = null;
+        failure = e;
+      }
+    }
+    // Hasta un segundo plan local, antes de leer importes o guardar contexto.
+    // El modelo nunca puede reemplazar una consulta inequívoca por otra.
+    let replanned = false;
+    if (evidence && (!query || explicit || (!query.dated && evidence.period))) {
+      const next = groundRead(original,tools,evidence);
+      if (next && (!explicit || next.reference !== undefined)) {
+        const prior = next.reference === undefined ? undefined : recent[next.reference]?.report;
+        query = plan(next.text,now,data,fresh.preference?.aliases,prior);
+        if (query) verifyRead(next,query,prior,now);
+        replanned = !!query;
+      }
+    }
+    const period = evidence?.period && cleaned(evidence.period);
+    if (period && (/\b(?:quincenas?|trimestres?|semestres?)\b/.test(period) ||
+        (!query?.dated && !failure && /\b(?:dias?|semanas?|mes(?:es)?|anos?|20\d\d)\b/.test(period)))) {
+      throw new Clarify('¿Qué fechas abarca ese período? Indica el inicio y el fin, por ejemplo del 01/02/2026 al 15/02/2026.');
+    }
+    if (!query && failure) throw failure;
+    if (explicit && !replanned) throw new Clarify('¿Qué informe quieres retomar? Indica el último, el penúltimo o la consulta completa.');
     if (!query) return null;
-    verifyGuidance(query,tools,original,s);
     if (/\b(mis (?:gastos|ingresos|transferencias|cambios|movimientos)|registrad[oa]s? por mi)\b/.test(s)) {
       if (query.filters.author && query.filters.author !== fresh.userId) throw new Clarify('Indica un solo autor.');
       query.filters.author = fresh.userId;
     }
-    return {fresh,query,row,data,now,s};
+    return {fresh,query,row,data,now,s,replanned,aligned};
   }
 
   /** Valida informes programables sin ejecutar informes ni consultar el contexto. */
@@ -143,11 +181,11 @@ export class QueryService {
 
   async answer(a: Access, text: string, options: Options = {}): Promise<Reading | null> {
     try {
-      const prepared = await this.prepare(a,text,!!options.stateless,options.tools);
+      const prepared = await this.prepare(a,text,!!options.stateless,options.tools,options.evidence);
       if (!prepared) return null;
       const {fresh,query,row,data,now,s} = prepared;
-      const queries = combine(query, options.tools ?? [], s);
-      const candidate = options.directInput && options.saveable !== false ? recipe(a,queries,text,now) : undefined;
+      const queries = combine(query, prepared.replanned ? [] : options.tools ?? [], s);
+      const candidate = options.directInput && options.saveable !== false ? recipe(a,queries,text,now,prepared.aligned) : undefined;
       return await this.execute(fresh,queries,data,now,row,options,candidate);
     } catch (e) {
       if (!(e instanceof Clarify)) throw e;

@@ -1,3 +1,4 @@
+import { forgetReceipts } from '../telegram/telegram-routes';
 import { BadRequestException, ForbiddenException, HttpException, Injectable } from '@nestjs/common';
 import { AssistantInput } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -14,6 +15,8 @@ import { AssistantAI, ProviderFailure } from './providers';
 import { Interpretation, Operation, calendar, cents, emptyOperation, mergeFields } from './operations';
 import { Orchestrator, localInstruction, looksLikeRequest, mixedInstruction, readFallback, registrationRequest } from './orchestrator';
 import { Documents } from './documents';
+import { DocumentConversation } from './documents/conversation';
+import { isPdf } from './documents/intent';
 import { Insights } from './insights';
 import { memoryCommands, memoryRequest } from './queries/memory';
 import { activeFilters, analyticHint } from './queries/conversation';
@@ -55,6 +58,7 @@ export class AssistantService {
     private readonly ai: AssistantAI,
     private readonly orchestrator: Orchestrator,
     private readonly documents: Documents,
+    private readonly receipts: DocumentConversation,
     private readonly insights: Insights,
   ) {}
 
@@ -62,7 +66,7 @@ export class AssistantService {
   // El vínculo personal puede existir antes de elegir una organización para el chat.
   private async directHelp(telegramId: bigint, access: Access | null) {
     if (access?.consent) {
-      return 'Tu chat directo está activo. Envía un texto o audio, o consulta con /balance, /resumen o /deudas.';
+      return 'Tu chat directo está activo. Envía un texto, audio o PDF de un comprobante, o consulta con /balance, /resumen o /deudas.';
     }
     const path = 'Ajustes → Asistente de Telegram → Mis preferencias y privacidad';
     if (access) {
@@ -114,6 +118,7 @@ export class AssistantService {
       'mias',
       'borradores',
       'importar',
+      'documento',
       'privacidad',
       'alerta',
       'alertas',
@@ -123,7 +128,9 @@ export class AssistantService {
       'olvidar',
       ...memoryCommands,
     ].includes(command);
-    if (doc && command !== 'importar') return true;
+    // Un adjunto en un grupo nunca dispara una lectura implícita ni un envío al modelo.
+    const receipt = direct && isPdf(msg?.document) && (!command || command === 'documento' || command === 'ia');
+    if (doc && command !== 'importar' && !receipt) return true;
     if (command && !explicit && !(direct && classic.includes(command))) return direct;
     const actor = updateActor(update);
     const { chatId, threadId } = actor;
@@ -178,14 +185,15 @@ export class AssistantService {
       return true;
     }
     if (form && (form.userId !== a.userId || form.orgId !== a.orgId || form.threadId !== a.threadId)) return true;
-    if (direct && reply && !form && !cq) {
+    const replyToDocument = !!(direct && reply && !form && !cq && await this.receipts.hasReply(a, reply));
+    if (direct && reply && !form && !cq && !replyToDocument && !receipt) {
       const row = await this.config.db.assistantContext.findFirst({
         where: { ...scope(a), expiresAt: { gt: new Date() } },
       });
       const data = activeFilters(a,row,new Date());
       if (!Array.isArray(data?.sent) || !data.sent.includes(reply)) {
         await send(
-          'No puedo asociar esa respuesta al informe activo. Escribe un mensaje nuevo o responde a un formulario vigente.',
+          'No puedo asociar esa respuesta al informe activo. Reenvía el PDF o responde a un formulario vigente.',
         );
         return true;
       }
@@ -199,10 +207,19 @@ export class AssistantService {
     if (await this.review.handle(a, reviewUpdate)) return true;
     try {
       if (cq) {
-        await this.interactions.click(a, cq);
+        if (cq.data.startsWith('a:pdf:')) await this.receipts.click(a, cq);
+        else await this.interactions.click(a, cq);
         return true;
       }
       if (!msg) return true;
+      if (command === 'documento' && !direct) {
+        await send('Envía el PDF al chat privado de Eco para consultarlo.');
+        return true;
+      }
+      if (receipt && form) {
+        await send('Envía el PDF como mensaje independiente. El formulario sigue sin cambios.');
+        return true;
+      }
       if (command === 'privacidad') {
         await send(
           direct
@@ -212,7 +229,10 @@ export class AssistantService {
         return true;
       }
       if (command === 'olvidar' && !raw.replace(commandPattern, '').trim()) {
-        await this.config.db.assistantContext.deleteMany({ where: scope(a) });
+        await this.config.db.$transaction([
+          this.config.db.assistantContext.deleteMany({ where: scope(a) }),
+          forgetReceipts(this.config.db, scope(a)),
+        ]);
         await send('Contexto de consultas eliminado. Los alias personales se gestionan en Ajustes.');
         return true;
       }
@@ -276,7 +296,7 @@ export class AssistantService {
         await send('Envía un audio o /ia seguido de tu mensaje. Para importar un archivo usa el pie /importar.');
         return true;
       }
-      await this.process(a, msg, text, command, batch ?? undefined);
+      await this.process(a, msg, text, command, batch ?? undefined, replyToDocument);
     } catch (error) {
       if (error instanceof ForbiddenException) return true;
       if (!(error instanceof HttpException)) throw error;
@@ -285,7 +305,7 @@ export class AssistantService {
     return true;
   }
 
-  private async process(a: Access, msg: TelegramMessage, raw: string, command: string, b?: Batch) {
+  private async process(a: Access, msg: TelegramMessage, raw: string, command: string, b?: Batch, replyToDocument = false) {
     const db = this.config.db;
     const audio = msg.voice ?? msg.audio;
     const doc = msg.document ?? msg.photo?.at(-1);
@@ -328,6 +348,10 @@ export class AssistantService {
       let data = input.extraction ? (unseal(input.extraction) as SavedPlan) : undefined;
       if (data?.form && (data.form.id !== b?.id || data.form.version !== b?.version)) throw noLongerAvailable();
       if (!data) {
+        if (doc && command !== 'importar') {
+          await this.receipts.receive(a, input, doc, raw.replace(commandPattern, '').trim());
+          return;
+        }
         if (doc) data = await this.documents.extract(a, input, doc);
         else {
           if (audio) {
@@ -364,6 +388,8 @@ export class AssistantService {
             return this.batches.refresh(a, b.id);
           }
           valid(text.trim() && text.length <= 6000);
+          if (!b && (!command || command === 'ia' || command === 'documento') &&
+              await this.receipts.follow(a, input, text, replyToDocument)) return;
           const manage = memoryCommands.includes(command) || command === 'olvidar';
           const recall = !b && !command && !text.trim().startsWith('/') && memoryRequest(text);
           if ((manage || recall) && await this.orchestrator.remember(a, input, manage ? raw : text)) {
@@ -408,7 +434,10 @@ export class AssistantService {
         await this.config.recheck(a);
         if (b) data.form = { id: b.id, version: b.version };
         // Los envíos mixtos de la versión anterior ya entregaron sus consultas.
-        if (input.state === 'ANSWERED') data.reads = [];
+        if (input.state === 'ANSWERED') {
+          data.reads = [];
+          delete data.readEvidence;
+        }
         await db.assistantInput.update({
           where: { id: input.id },
           data: { extraction: seal(data), state: 'EXTRACTED' },
@@ -416,9 +445,10 @@ export class AssistantService {
       }
       await this.config.recheck(a);
       if (data.reads?.length) {
-        await this.orchestrator.answer(a, input, data.reads, false, data.toolPlans, !b && !data.operations.length);
+        await this.orchestrator.answer(a, input, data.reads, false, data.toolPlans, !b && !data.operations.length, data.readEvidence);
         const done = !data.operations.length;
         data.reads = [];
+        delete data.readEvidence;
         await db.assistantInput.update({
           where: { id: input.id },
           data: { state: done ? 'DONE' : 'ANSWERED', extraction: done ? null : seal(data) },

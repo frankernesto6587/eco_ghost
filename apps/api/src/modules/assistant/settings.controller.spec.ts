@@ -42,6 +42,7 @@ function setup(role: Role = Role.OWNER) {
     assistantSettings: { findUnique: jest.fn().mockResolvedValue({ ...selected, updatedAt: new Date(0) }), upsert: jest.fn() },
     assistantPreference: { findUnique: jest.fn(), upsert: jest.fn().mockResolvedValue({ id: 'p' }), updateMany: jest.fn() },
     assistantBatch: { updateMany: jest.fn() },
+    assistantInput: { updateMany: jest.fn() },
     assistantUsage: {
       aggregate: jest.fn().mockResolvedValue({ _sum: { costMicros: 1 } }),
       count: jest.fn().mockResolvedValue(1),
@@ -198,6 +199,10 @@ describe('Ajustes del asistente', () => {
     expect(mock.assistantPreference.upsert.mock.calls[0][0].create.consentScope).toBe(consentVersion);
     const config = { ...selected, retentionHours: 72 };
     await controller.configure('o', 'u', config);
+    expect(mock.assistantInput.updateMany).toHaveBeenCalledWith({
+      where: { orgId: 'o', documentContext: { not: null } },
+      data: { documentContext: null, documentExpiresAt: null, documentVersion: { increment: 1 } },
+    });
     expect(mock.assistantPreference.updateMany).toHaveBeenCalledWith({
       where: { orgId: 'o' }, data: { consentAt: null, consentScope: null },
     });

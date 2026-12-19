@@ -11,7 +11,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { computeAccountBalance } from '../../common/account-balance.util';
 import { assertDebtCapacity, debtInitialType, getDebt, recomputeDebt } from '../../common/debt-balance.util';
 import { assertFinancialDto, authorizedTelegramRoute, decideStatus, enqueueApprovalChange, lockWriter, statusFields } from '../../common/approval-policy';
-import { Actor, ENTRY_HEAD, canApprove } from '../../common/tx-filters';
+import { Actor, ENTRY_HEAD, PENDING_LIVE, canApprove, pendingScope } from '../../common/tx-filters';
 import { canAnnounceDebt, TelegramNotificationsService } from '../telegram/telegram-notifications.service';
 import { unreadNotifications as countUnread } from '../notifications/notification-access';
 import { dayKey } from '../../common/date-range.util';
@@ -94,6 +94,28 @@ export class ApprovalsService {
       where: { orgId, userId: { not: userId }, role: { in: ['OWNER', 'ADMIN'] } },
       select: { id: true },
     }));
+  }
+
+  /** Coincidencia para una vista previa privada, sin abrir permisos de escritura en Telegram. */
+  async matchReceipt(orgId: string, actor: Actor, amount: number, currency: string) {
+    const current = await this.currentActor(orgId, actor);
+    const visible = pendingScope(current);
+    if (!visible || current.chatId === undefined || current.chatId !== current.telegramId ||
+        current.chatId <= 0n || current.threadId !== 0) throw new ForbiddenException();
+    const matches = await this.prisma.transaction.findMany({
+      where: {
+        ...PENDING_LIVE, ...visible, orgId, amount, type: 'EXPENSE',
+        account: { orgId, currency }, linkedTransactionId: null, linkedBy: null, debtId: null,
+        OR: [{ categoryId: null }, { category: { isAdjustment: false } }],
+      },
+      select: { id: true, version: true, date: true, notes: true, createdBy: true, aiAssisted: true },
+      take: 2,
+    });
+    if (matches.length !== 1) return matches.length ? 'multiple' as const : null;
+    const h = matches[0];
+    const another = h.aiAssisted && h.createdBy === current.userId &&
+      await this.anotherReviewer(this.prisma, orgId, current.userId);
+    return { id: h.id, version: h.version, day: dayKey(h.date), notes: h.notes, reviewer: canApprove(current.role) && !another };
   }
 
   async list(orgId: string, actor: Actor, q: ApprovalQueryDto, telegramIds?: string[]) {

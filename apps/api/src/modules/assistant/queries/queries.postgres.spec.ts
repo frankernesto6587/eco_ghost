@@ -382,6 +382,29 @@ suite('Consultas privadas con PostgreSQL',()=>{
       expect(await analyticHint(config,owner,resume)).toBeUndefined();
       expect(await answer(resume)).toMatchObject({status:'CLARIFY'});
     });
+    it('resuelve citas semánticas con filtros reales y el antecedente vigente del mismo tema',async()=>{
+      const first = 'Necesito conocer cuánto desembolsé en ocio el mes previo';
+      const initial = await service.answer(owner,first,{
+        tools:['spend'], evidence:{subject:'cuánto desembolsé',reference:'',period:'el mes previo',currency:''},
+      });
+      expect(initial).toMatchObject({status:'RESOLVED',text:expect.stringContaining('MN · Gastos 80.00')});
+      await answer('Ingresos este mes');
+      const follow = 'Del penúltimo reporte, en lo corrido del mes';
+      const options = {tools:['auto'] as ['auto'],evidence:{
+        subject:'',reference:'penúltimo reporte',period:'en lo corrido del mes',currency:'',
+      }};
+      const hint = await analyticHint(config,owner,follow);
+      expect(hint).toBeDefined();
+      expect(hint).not.toMatch(/ocio|desembolse|desembolsé|80\.00|2026/);
+      const result = await service.answer(owner,follow,options);
+      expect(result?.text).toContain('MN · Gastos 35.00');
+      expect(result?.text).toContain('2026-12-01 a 2026-12-19');
+      expect(result?.text).toContain('Ocio');
+      expect(JSON.stringify((await db.assistantContext.findFirstOrThrow({where:scope(owner)})).filters))
+        .not.toMatch(/desembolsé|penúltimo|80\.00|35\.00/);
+      jest.setSystemTime(+reference + 16*60000);
+      expect(await service.answer(owner,follow,options)).toMatchObject({status:'CLARIFY'});
+    });
     it('descarta solo el informe vencido y rechaza un contexto con otra activación del destino',async()=>{
       await answer('Gastos de ocio el mes pasado');
       jest.setSystemTime(+reference + 8*60000);
@@ -508,6 +531,9 @@ suite('Consultas privadas con PostgreSQL',()=>{
     expect(await read('Quisiera saber cuánto gasté en categoría inexistente',{tools:['spend']}))
       .toMatchObject({status:'CLARIFY'});
     expect(await read('Registra 500 y dime el saldo',{tools:['accounts']})).toBeNull();
+    expect(await read('Dime los gastos de la primera quincena',{tools:['spend'],evidence:{
+      subject:'gastos',reference:'',period:'primera quincena',currency:'',
+    }})).toMatchObject({status:'CLARIFY',text:expect.stringContaining('fechas')});
   });
   it('impide reutilizar una autorización revocada',async()=>{
     await db.assistantPreference.updateMany({where:{orgId,userId},data:{consentAt:null}});

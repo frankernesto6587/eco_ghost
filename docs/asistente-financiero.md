@@ -63,7 +63,11 @@ La transcripción usa [gpt-transcribe](https://developers.openai.com/api/docs/mo
 
 ## Interpretación del mensaje completo
 
-El esquema estricto `eco_intents_v3` devuelve `intent`, `reads` y `operations`. La lectura pura usa `READ`. En un mensaje mixto prevalece la intención del borrador y se responden primero las consultas con los datos vigentes. El servidor comprueba hasta seis citas literales ordenadas, sin solapamiento, y las excluye al validar las evidencias de las operaciones. Una simulación citada como consulta no puede aportar el importe de un gasto. Solo el mensaje original puede activar instrucciones locales de configuración o valoración. Envía las alertas separadas de los registros.
+El esquema estricto `eco_intents_v4` devuelve `intent`, `reads` y `operations`. La lectura pura usa `READ`. En un mensaje mixto prevalece la intención del borrador y se responden primero las consultas con los datos vigentes. El servidor comprueba hasta seis citas literales ordenadas, sin solapamiento, y las excluye al validar las evidencias de las operaciones. Una simulación citada como consulta no puede aportar el importe de un gasto. Solo el mensaje original puede activar instrucciones locales de configuración o valoración. Envía las alertas separadas de los registros.
+
+Cada lectura puede señalar en el texto original el asunto, la referencia a un informe, el período y la moneda. Los cuatro campos de `evidence` son obligatorios en la versión 4 y se dejan vacíos cuando no hay evidencia. Se verifican sus límites de palabra y su pertenencia a la cita. `queries/semantic-plan.ts` permite un segundo intento local cuando la primera lectura queda sin resolver o hay una referencia que necesita contexto. Se comprueban el informe elegido, sus filtros, fechas y moneda antes de ejecutar. Se conserva el lector de planes anteriores. El nuevo intento evita llamadas adicionales al proveedor y no otorga permisos de escritura.
+
+Una pausa en «ese mismo informe, pero todo convertido a dólares» puede partir la pregunta en dos. Solo se recombinan citas con una continuación compatible. En una conversión, mencionar lo gastado en MN como parte del total no limita los gastos a MN. Si el informe original ya filtraba una cuenta o moneda, se respeta ese filtro. Los importes se calculan con la cotización histórica de cada fecha. Se muestran las limitaciones cuando faltan tasas. Una segunda orden de registro independiente mantiene su propio borrador.
 
 La interpretación validada se cifra antes de entregar un informe. Un fallo de entrega permite reanudar el mismo mensaje sin volver a interpretar el audio. Si ya se entregó la consulta, se guarda solo la propuesta que falta procesar. Un cambio de versión del formulario invalida la respuesta pendiente. Cuando falla el proveedor o se agota el presupuesto, el respaldo local puede atender consultas reconocibles de solo lectura. Las operaciones requieren una interpretación válida y revisión humana.
 
@@ -75,7 +79,7 @@ La propuesta del intérprete se contrasta con la pregunta. `queries/compose.ts` 
 
 ### Memoria y aprendizaje
 
-La versión `eco-es-3` conserva en `AssistantContext` la consulta activa y hasta dos anteriores durante 15 minutos por informe. El historial se limita al usuario, organización, chat y tema. Cada acceso comprueba rol, consentimiento, activación y caducidad. Cambiar de tema, revocar el acceso o ejecutar `/olvidar` impide reutilizar ese contexto. El esquema JSON es compatible con los contextos previos y no requiere migración.
+La versión `eco-es-4` conserva en `AssistantContext` la consulta activa y hasta dos anteriores durante 15 minutos por informe. El historial se limita al usuario, organización, chat y tema. Cada acceso comprueba rol, consentimiento, activación y caducidad. Cambiar de tema, revocar el acceso o ejecutar `/olvidar` impide reutilizar ese contexto. El esquema JSON es compatible con los contextos previos y no requiere migración.
 
 Al continuar un informe, el intérprete puede recibir el identificador de herramienta, la unidad de calendario y un indicador de presencia de filtros por informe. Los textos anteriores, nombres, fechas exactas, monedas concretas, importes, identificadores internos, resultados y atajos guardados se quedan fuera de ese resumen. Los formularios tienen su propio contexto.
 
@@ -101,6 +105,18 @@ Las preguntas sobre precios usan el lector de gastos aprobados. Se contrastan el
 
 ## Documentos
 
+### Consultar un comprobante en privado
+
+En un chat directo habilitado, adjuntar un PDF sin comando o con `/documento` inicia una lectura local. La pregunta puede ir en el pie o llegar después por texto o voz. El audio pasa por el transcriptor consentido. La lectura del PDF y las respuestas sobre su contenido se resuelven en el servidor. El bot ignora los adjuntos ambientales de grupos. Las consultas de documentos usan contexto separado del de informes y formularios.
+
+- La imagen de API incluye Poppler, Tesseract con español y las herramientas `prlimit` y `enosys`. El lector procesa como máximo 4 MiB, 20 páginas, 4 páginas de OCR sin texto, 128 KiB de salida y dos lecturas simultáneas por proceso. Valida el PDF, bloquea sockets en los subprocesos, omite las variables de la aplicación y limita CPU, memoria, descriptores y tiempo. Si faltan herramientas, informa del error. El archivo se procesa en memoria.
+- `documents/evidence.ts` admite vocabulario acotado, precios, cantidades y totales en formatos reconocibles. Omite texto libre, nombres y órdenes incrustadas. Las advertencias, páginas y verificación aritmética ayudan a revisar los datos. El OCR puede confundir cifras. Si falta una moneda clara, hay totales contradictorios o no se reconoce el concepto, no se propone una vinculación.
+- `documents/conversation.ts` guarda en `AssistantInput` evidencia acotada cifrada con la clave de Telegram. Caduca a los 15 minutos o antes si lo exige la retención. Retención cero permite únicamente la pregunta adjunta. Se comprueban usuario, organización, ruta, rol y consentimiento. Se consideran hasta ocho documentos recientes y se admite responder al mensaje original o a una respuesta del bot. Con varios archivos se pide identificar uno. `/olvidar`, la desconexión y la revocación eliminan ese contexto. La limpieza periódica purga los caducados. Se conserva la referencia de procesamiento y la huella, sin contenido binario.
+- `ApprovalsService.matchReceipt` busca un único gasto pendiente visible por moneda e importe. Excluye deudas, ajustes y operaciones vinculadas. Solo un revisor elegible puede pulsar el botón firmado de preparación. El cliente web consulta `GET /assistant/document-proposals` sin caché, al abrir **Corregir y aprobar**. La API comprueba de nuevo vigencia, versión e identidad. El usuario puede copiar la descripción sola o añadir también el desglose después de las notas, corregir y deshacer. La única escritura en el libro depende de la aprobación manual habitual, con sus bloqueos y auditoría. No se adjunta el PDF a la solicitud.
+- Si el OCR o el vocabulario fallan, revisar el original. Un PDF de varias facturas, tablas arbitrarias, manuscritos o una consulta sobre cualquier texto no están garantizados. Nunca ejecutar instrucciones del documento.
+
+### Importar operaciones
+
 Adjunta un archivo con pie `/importar`. Se admiten CSV UTF-8 de hasta 128 KiB, una línea por operación y hasta 25 operaciones. Se aceptan comas o punto y coma como separador y comillas dobles. Todas las columnas deben estar reconocidas. No se evalúan fórmulas ni se ejecutan archivos. Para cantidades usa un importe positivo y tipo separado.
 
 ```csv
@@ -110,7 +126,7 @@ gasto;125,50;Agua;2026-01-09;Caja;MN;Servicios
 
 El archivo puede indicar también destino, recibes, moneda_destino, persona, sentido, deuda, vencimiento, proyecto, etiqueta y nota. El servidor conserva la referencia del mensaje y huella del archivo. El CSV produce borradores revisables. La confirmación busca coincidencias con el libro. La selección permite excluir filas ya registradas.
 
-El adaptador de chat tiene soporte opcional para `documents` con formatos `jpeg`, `png`, `pdf` o `xlsx`. Habilita solo los que el servidor de modelos realmente admita. Debe aceptar contenido de imagen o archivo en base64, devolver CSV estructurado y aplicar un límite de entrada conocido `documentTokenLimit`. Ese límite se utiliza para reservar presupuesto. El máximo de archivo es 4 MiB. No hay lector binario local de Excel ni OCR integrado. Un proveedor sin esa capacidad se omite. Revisa cada fila y el total contra el documento original. La extracción de un modelo puede omitir o confundir líneas. No se importan automáticamente movimientos ni se corrigen discrepancias.
+El adaptador de chat tiene soporte opcional para `documents` con formatos `jpeg`, `png`, `pdf` o `xlsx`. Habilita solo los que el servidor de modelos realmente admita. Debe aceptar contenido de imagen o archivo en base64, devolver CSV estructurado y aplicar un límite de entrada conocido `documentTokenLimit`. Ese límite se utiliza para reservar presupuesto. El máximo de archivo es 4 MiB. La importación binaria usa el modelo configurado. El OCR local de consulta privada se mantiene separado de este flujo. Un proveedor sin esa capacidad se omite. Revisa cada fila y el total contra el documento original. La extracción de un modelo puede omitir o confundir líneas. No se importan automáticamente movimientos ni se corrigen discrepancias.
 
 ## Extensión y mantenimiento
 
@@ -123,6 +139,8 @@ El adaptador de chat tiene soporte opcional para `documents` con formatos `jpeg`
 - Las cuatro skills de desarrollo se encuentran en `.agents/skills/`. La de dominio incluye las aprobaciones. Las capacidades operativas viven exclusivamente en TypeScript.
 
 ## Verificación y migraciones
+
+La migración `9c_document_context` añade tres columnas y un índice de caducidad en `assistant_inputs`. Es aditiva y no cambia ninguna tabla de movimientos. Regenerar el cliente de Prisma, desplegar las migraciones y comprobar la disponibilidad de los binarios en el contenedor. Una reversión a la API anterior debe mantener las columnas hasta purgar el contexto temporal.
 
 La migración aditiva `9b_consultas_guardadas` crea `assistant_query_memories` después de los destinos de Telegram en el orden lexicográfico de Prisma. Se necesita regenerar el cliente Prisma. No requiere copiar datos previos ni cambiar claves. Una versión anterior de la API puede ignorar esta tabla durante una reversión.
 
@@ -143,6 +161,23 @@ Con la API ya compilada, `node scripts/check-asistente-voz.mjs carpeta puerto mo
 La prueba del 19 de diciembre utilizó Piper 1.3.0, voz es_MX-ald-medium, y whisper.cpp con un hilo en CPU. Tiny superó 1 de 6 casos completos y Small Q5_1 superó 2 de 6. Los dos separaron bien el tipo general de las seis intenciones, pero hubo fallos en palabras y cantidades. En una muestra Small devolvió 1000 en lugar de 3000. Las seis muestras no son representativas del español cubano ni constituyen una medición de precisión en uso real. Los modelos siguen desactivados. La confirmación de voz llama la atención sobre las cifras y las monedas sin publicar la transcripción en el grupo. Validar los modelos candidatos con un conjunto de audios autorizados que cubra cifras, acentos y ruido antes de elegir uno.
 
 ## Registro de validación local
+
+### Conversaciones y comprobantes, versión eco-es-4
+
+En una base PostgreSQL 16 temporal se aplicaron las 13 migraciones, incluida `9c_document_context`. Las 50 suites de la API completaron 976 pruebas correctas y una omitida por faltar binarios en el host. El lector se comprobó aparte en Alpine con red bloqueada y disco de solo lectura, con un PDF digital de dos páginas, otro mixto con OCR en español, uno inválido y lectores concurrentes. Son documentos sintéticos. El archivo original del incidente no estaba disponible.
+
+| Caso de prueba | Resultado comprobado |
+| --- | --- |
+| Mismo informe anual en dólares tras una pausa en el dictado | Conserva filtros y período. Dos días con cotizaciones diferentes y un gasto nativo en USD dan el total esperado de 6,25 USD en el caso de prueba. |
+| Amanecer y gastos de varios días | Distingue fecha del movimiento y fecha de registro, con resultados por moneda. |
+| Preguntas por artículos, unidades y transporte | Solo admite partidas reconocidas. Comprueba cantidad, precio y total cuando hay datos suficientes. |
+| PDF seguido de voz, otro adjunto y una corrección | Resuelve la referencia, solicita aclarar ambigüedades y mantiene separada la consulta del registro. |
+| Revisor distinto del autor | Preparar conserva el pendiente. La aprobación manual de prueba guarda las notas anteriores y deja una sola aprobación en auditoría. |
+| Botón repetido, alterado o vencido, cambio de rol, archivo ilegible | Descarta la referencia inválida sin escribir movimientos. |
+
+Pasaron TypeScript, las compilaciones de shared, API y web y las seis suites de la web. Chromium comprobó los tamaños de 320, 390, 768 y 1366 píxeles con respuestas simuladas y dos temas. Para reproducir la prueba integrada del asistente usar PostgreSQL aislado con `ECO_TEST_DATABASE_URL` y ejecutar `pnpm exec jest --runInBand` en `apps/api`. El script de navegador es `apps/web/scripts/check-asistente.cjs`. El proveedor y Telegram se simularon. ESLint no encontró configuración en la API. La prueba no incluyó despliegue ni cambios en Android.
+
+### Validación inicial del asistente
 
 Se aplicaron las once migraciones en una base temporal PostgreSQL 16 vacía. La ejecución final de la API pasó 503 pruebas de 37 suites, incluidas las pruebas con PostgreSQL. Se comprobaron la recepción HTTP con Fastify, chat directo sin grupos, cambio explícito entre dos organizaciones, modos de escucha, claves de dos organizaciones en paralelo, roles, rotación simultánea, revocación, errores HTTP sin secretos, idempotencia, recuperación, audios consecutivos, peticiones mixtas, correcciones, selección de lote, documentos CSV, origen PENDING, seis tipos financieros, pagos y aprobaciones simultáneas, cierres, cambios de moneda, permisos y aislamiento. La prueba de saldo de apertura usa un reloj fijo y fechas explícitas para evitar que cruzar la medianoche de APP_TZ altere los datos de prueba.
 

@@ -740,6 +740,10 @@ model AssistantInput {
   replyTo Int?
   audioRef String?
   documentRef String?
+  /// Evidencia mínima cifrada y propuesta personal. Nunca contiene el archivo.
+  documentContext String?
+  documentExpiresAt DateTime?
+  documentVersion Int @default(0)
   transcript String?
   extraction String?
   state String @default("RECEIVED")
@@ -749,6 +753,7 @@ model AssistantInput {
   drafts AssistantDraft[]
   @@unique([chatId,messageId])
   @@index([expiresAt])
+  @@index([documentExpiresAt])
   @@index([orgId,userId])
   @@map("assistant_inputs")
 }

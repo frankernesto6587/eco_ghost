@@ -8,7 +8,7 @@ import { Insights, Signal } from './insights';
 import { potential, cleaned } from './queries/intent';
 import { singleContinuation } from './queries/follow-up';
 import { purchaseQuestion } from './queries/purchase-question';
-import { normalize } from './operations';
+import { normalize, ReadEvidence } from './operations';
 import { TelegramClient, TelegramError } from '../telegram/telegram.client';
 import type { Reading, ReadTool } from './read-catalog';
 
@@ -191,7 +191,7 @@ export class Orchestrator {
   }
 
   async answer(a: Access, input: AssistantInput, reads: string[], local = false,
-    plans?: ReadTool[][], saveable = false) {
+    plans?: ReadTool[][], saveable = false, evidence?: ReadEvidence[]) {
     if (!reads.length) return;
     const answers: string[] = [];
     if (reads.length > 6) {
@@ -226,6 +226,7 @@ export class Orchestrator {
           kind: /simula|si |pasaria|quedaria|podria/.test(text) ? 'simulation' : 'query',
           run: (ctx, q) => this.queries.answer(ctx, q, {
             directInput: input.id, tools:selected, saveable:saveable && reads.length === 1,
+            ...(evidence?.[n] && !local && {evidence:evidence[n]}),
           }),
         },
       ];

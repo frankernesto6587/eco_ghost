@@ -14,6 +14,18 @@ Pulsa **Activar chat directo** en tus preferencias. Puedes escribir o enviar not
 
 Solo puedes tener una organización activa en el chat privado. Para cambiarla, desactiva el chat en la primera y actívalo en la segunda. Desactivarlo cancela los formularios privados abiertos, elimina su contexto de consultas y sus alertas vinculadas. Las solicitudes ya enviadas siguen en Aprobaciones, visibles para los usuarios autorizados de Eco. Los pagos posteriores de una deuda creada por chat directo tampoco se anuncian en el grupo.
 
+## Consultar un PDF por privado
+
+Adjunta un comprobante PDF al chat directo. Eco permite hasta 4 MB y 20 páginas, con un máximo de 4 páginas escaneadas. Puedes escribir la pregunta en el pie o mandar un audio después. La lectura local del archivo es independiente de `/importar`, que prepara borradores. Con retención cero, usa el pie del archivo. Con retención activa dispones de hasta 15 minutos. Usa `/olvidar` para borrar el contexto antes. Si envías varios archivos, responde al que quieres consultar.
+
+| Ejemplo | Qué puedes revisar |
+| --- | --- |
+| ¿Cuánto costó cada cabilla? | Cantidad, precio por unidad y subtotal cuando se pueden comprobar |
+| ¿Cuadra con 90700 MN? | Total, página y diferencia frente a ese importe |
+| Es para la descripción del gasto de 90.700 pendiente de aprobación | Coincidencia única por importe y moneda, sugerencia de descripción y notas |
+
+Si eres revisor de la solicitud, pulsa **Preparar en la web** y abre **Aprobaciones → Corregir y aprobar** mientras la sugerencia esté vigente. Elige qué datos copiar. Se conservan las notas anteriores y puedes deshacer el cambio. Comprueba siempre la lectura contra el original. El gasto permanece pendiente hasta la aprobación manual. Si hay dos coincidencias, Eco no selecciona una por su cuenta.
+
 ## Grupos y temas opcionales
 
 1. El propietario vinculado debe ser administrador del grupo. Añade el bot al grupo y permite que compruebe los administradores. En **Organización → Telegram**, genera un comando de conexión y envíalo en el grupo o tema deseado. El comando incluye un código de un solo uso, asociado a ese propietario y a esa organización. Caduca en diez minutos.
@@ -25,7 +37,7 @@ Solo puedes tener una organización activa en el chat privado. Para cambiarla, d
 | Normal, predeterminado | Menciones al bot, comandos como `/ia`, respuestas al bot y respuestas a formularios válidos. Los demás audios y conversaciones quedan fuera de la interpretación |
 | Dedicado | Textos y audios entregados por Telegram de usuarios autorizados con consentimiento vigente. Un mensaje como `700 agua` sigue el flujo de borrador y aprobación |
 
-En ambos modos los documentos requieren `/importar`. Para que el bot reciba los mensajes ordinarios del grupo, comprueba sus permisos y el [modo de privacidad de Telegram](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get). El modo dedicado de Eco no cambia los permisos de Telegram.
+En ambos modos de grupo los documentos requieren `/importar`. Para que el bot reciba los mensajes ordinarios del grupo, comprueba sus permisos y el [modo de privacidad de Telegram](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get). El modo dedicado de Eco no cambia los permisos de Telegram.
 
 Los formularios, los gastos anotados en el grupo y los avisos tradicionales son visibles para todos los participantes del grupo. Evita temas con personas que no deban verlos. Las consultas detalladas y los informes se entregan en el chat privado del solicitante. Si Telegram bloquea el envío privado, abre ese chat y pulsa **Iniciar**. El grupo recibe un aviso genérico.
 
@@ -58,6 +70,8 @@ Puedes hablar o escribir en el mismo chat o tema y continuar el informe sin guar
 | Retoma el informe anterior | Vuelve a calcular el informe previo en USD |
 
 Eco mantiene hasta tres informes recientes. Cada uno caduca a los 15 minutos. Puedes borrar el contexto temporal con `/olvidar`. Cuando una fecha contradice otra, Eco pide aclararla. Para ver solo los pagos hechos en una moneda, di «solo en MN». Para ver un equivalente, pide «convertidos a MN».
+
+También puedes pedir «Gastos de este año» y continuar por voz con «Ese mismo informe, pero con todo convertido a dólares, incluyendo lo que gasté en moneda nacional con el cambio de cada día». Eco conserva el período y los filtros. Indica una sola moneda de destino y aclara si deseas limitar los gastos a una moneda de origen.
 
 ## Consultas guardadas
 
@@ -128,7 +142,7 @@ Usa `/alertas` para consultar el código corto de cada alerta del tema. Gestiona
 
 ## Operación técnica
 
-La API requiere las migraciones de Prisma hasta `10_claves_organizacion`. Consulta la [configuración de OpenAI por organización](asistente-financiero.md#configurar-openai-por-organización). Al adoptar la política de chat directo, cada participante debe renovar su consentimiento una vez. Configura los secretos solo en el servidor.
+La API requiere las migraciones de Prisma incluidas `10_claves_organizacion`, `9b_consultas_guardadas` y `9c_document_context`. Consulta la [configuración de OpenAI por organización](asistente-financiero.md#configurar-openai-por-organización). Al adoptar la política de chat directo, cada participante debe renovar su consentimiento una vez. Configura los secretos solo en el servidor.
 
 | Variable | Uso |
 | --- | --- |

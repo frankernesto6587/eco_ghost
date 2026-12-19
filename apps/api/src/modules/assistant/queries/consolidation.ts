@@ -1,6 +1,6 @@
 import { currency } from '../capabilities';
 import { normalize } from '../operations';
-import { Clarify } from './period';
+import { Clarify, removePeriod } from './period';
 
 export const coin = /\b(usd|dolar(?:es)?|fulas?|eur|euros?|cup|mn|pesos cubanos|pesos?|moneda nacional|mlc|usdt)\b/g;
 
@@ -19,6 +19,56 @@ export const nativeOnly = /\b(?:sin convertir|sin conversion|nativ[oa]s?)\b/;
 const include = /\b(?:teniendo en cuenta|tomando en cuenta|ten en cuenta|incluyendo|incluid[oa]s?|incluye|sumando|contando|considerando|convirtiendo|pasando|junto con)\b(?: tambien)?(?: (?:todo )?(?:lo (?:que (?:he )?(?:gast(?:e|amos|ado)|pague)|gastado|pagado|de)|(?:los |mis )?(?:otros )?gastos(?: realizados)?))?\b/;
 const explicitRate = /\b(?:tasas?(?: de cambio)?|tipo de cambio) (?:de |a )?(?:\d+|actual\w*|promedio|fij[ao]s?|hoy|ayer)\b|\b(?:a|por) \d+(?:[.,]\d+)? (?:pesos|mn|cup) por\b/;
 const unclear = 'Indica una sola moneda de destino, por ejemplo «gastos convertidos a USD».';
+const historical = 'Para consolidar gastos uso las tasas históricas de Eco. Para una tasa fija pide una simulación.';
+
+// En «ese mismo informe» ya conocemos el conjunto de gastos. Una explicación
+// de cómo valorar algunos de ellos no debe convertirse en un filtro de origen.
+const aggregate = /\b(?:todo|todos los gastos|todas las (?:monedas|divisas))\b/;
+const daily = /\b(?:tasas?(?: de cambio)?|tipos? de cambio|relacion del? cambio|cambio) (?:del dia|de (?:ese|esa|cada) (?:dia|gasto|fecha|operacion|compra)|diarias?|historicas?)\b/;
+const translated = /\b(?:conviertelo|conviertemelo|pasalo|pasamelo|pasar(?:lo)?|consolida(?:do|lo|me)?|unifica(?:do|lo|me)?|expresalo|todo (?:en|a))\b/;
+const spent = /\blo (?:que (?:(?:haya|he|habia|hayamos|hemos) )?(?:gastado|gaste|gastamos|pagado|pague)|gastado|pagado)\b/g;
+const inclusion = /\b(?:incluye|incluyendo|sumando|contando|incluso|tambien)(?: (?:lo|los gastos))?/;
+const example = new RegExp('(?:' + spent.source + '|' + inclusion.source + ') (?:en |de )?$');
+const scopeChange = 'Para conservar el informe, indica solo la moneda de destino y el período. Pide otros filtros por separado.';
+
+/** El texto recibido es lo que sigue a la referencia a un informe. Solo se
+ * admite una conversión inequívoca. El resto se valida antes de conservar el
+ * alcance original, sin descartar instrucciones, filtros o importes extra. */
+export function reportConversion(text: string) {
+  const s = normalize(text).replace(/[¿?¡!]/g,'').replace(/[,.]/g,' ').replace(/\bo sea\b/g,' ')
+    .replace(/\bdolar(?:es)? estadounidenses?\b/g,'usd').replace(/\bpeso cubano\b/g,'mn')
+    .replace(/\s+/g,' ').trim();
+  if (!conversion.test(s) && !translated.test(s) && !daily.test(s) && !rates.test(s)) return;
+  validateCurrencies(s);
+  if (explicitRate.test(s) || /\b(?:cambio|tasa) (?:de |a )?(?:hoy|ayer|actual\w*|promedio|fij[ao]s?|\d+)\b/.test(s)) {
+    throw new Clarify(historical);
+  }
+  if (nativeOnly.test(s) || /\b(?:o|u|no|ni|sin|solo|unicamente|excepto|excluy\w*)\b/.test(s)) throw new Clarify(unclear);
+  const destinations = new Set<string>();
+  const included = new Set<string>();
+  for (const mention of s.matchAll(coin)) {
+    const prefix = s.slice(0,mention.index);
+    const code = currency(mention[0]);
+    // «Todo lo que gasté en MN convertido a USD» sí puede restringir el
+    // origen. No ampliar su alcance como si MN fuera una mera explicación.
+    if (example.test(prefix)) {
+      if (!destinations.size || (!aggregate.test(s) && !include.test(prefix))) throw new Clarify(scopeChange);
+      included.add(code);
+    } else if (/\bgastos? en $/.test(prefix)) throw new Clarify(scopeChange);
+    else if (/\b(?:a|en) $/.test(prefix)) destinations.add(code);
+    else throw new Clarify(unclear);
+  }
+  if (destinations.size !== 1) throw new Clarify(unclear);
+
+  if (/\by (?:los )?gastos?\b/.test(s)) throw new Clarify(scopeChange);
+  const remaining = removePeriod(s).replace(coin,' ').replace(daily,' ').replace(rates,' ').replace(spent,' ')
+    .replace(conversion,' ').replace(translated,' ')
+    .replace(/\b(?:de|del|a|al|en|con|para|por|que|pero|y|un|una|el|la|los|las|lo|ese|esa|cada|tambien|favor)\b/g,' ')
+    .replace(/\b(?:todo|todos|todas|monedas|divisas|gastos?|resumen|total|suma|tener|obtener|ver|saber|tenga|incluye|incluyendo|sumando|contando|incluso|usando|segun|aplicando)\b/g,' ')
+    .trim();
+  if (remaining) throw new Clarify(scopeChange);
+  return {target:[...destinations][0], included:[...included]};
+}
 
 /** «En USD» es un filtro nativo. Para cambiar la unidad del informe debe haber
  * una petición de conversión, una tasa o una inclusión explícita de otras monedas. */
@@ -46,7 +96,7 @@ export function consolidation(text: string, followSpend = false) {
       !directional.length) return;
   validateCurrencies(s);
   if (explicitRate.test(s)) {
-    throw new Clarify('Para consolidar gastos uso las tasas históricas de Eco. Para una tasa fija pide una simulación.');
+    throw new Clarify(historical);
   }
   if (/\b(?:no convertir|o)\b/.test(s)) throw new Clarify(unclear);
 

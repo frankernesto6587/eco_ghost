@@ -163,7 +163,7 @@ describe('Borradores de herramientas a partir de métricas agregadas', () => {
 
   it('cuenta tres preguntas distintas de una misma organización, tipo y versión sin reabrir ideas revisadas', async () => {
     const { db, insights } = setup();
-    expect(TOOL_VERSION).toBe('eco-es-3');
+    expect(TOOL_VERSION).toBe('eco-es-4');
     db.$queryRaw.mockResolvedValueOnce([{ count: 1 }]).mockResolvedValueOnce([{ count: 2 }])
       .mockResolvedValueOnce([{ count: 3 }]).mockResolvedValueOnce([{ count: 4 }]);
     await insights.record(actor, 'primera', 'market_spend', 'CLARIFY');
@@ -218,7 +218,7 @@ describe('Borradores de herramientas a partir de métricas agregadas', () => {
     for (const p of incidents) expect(p).not.toHaveProperty('toolDraft');
     for (const text of [prompt, skillDraft, toolDraft]) {
       expect(text).toContain('4 consultas distintas');
-      expect(text).toContain('eco-es-3');
+      expect(text).toContain('eco-es-4');
       expect(text).not.toMatch(/org-privada|usuario-privado|PREGUNTA_PERSONAL/);
     }
     for (const s of ['solo lectura', source, 'Configuration.recheck', 'APP_TZ', 'Pruebas', 'sin escrituras financieras'])

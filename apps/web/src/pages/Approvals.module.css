@@ -149,6 +149,68 @@
   overflow-wrap: anywhere;
 }
 
+.dialog.expenseDialog {
+  top: max(16px, env(safe-area-inset-top));
+  padding-bottom: 16px;
+}
+
+.expenseDialog :global(.ant-form-item) {
+  margin-bottom: 14px;
+}
+
+.pdfSuggestion, .pdfApplied {
+  margin: 12px 0 18px;
+  padding: 12px;
+  border: 1px solid var(--eco-line);
+  border-radius: var(--eco-radius-sm);
+  background: var(--eco-surface2);
+  color: var(--eco-fg2);
+  font-size: 13px;
+}
+
+.pdfSuggestion {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.pdfHeading, .pdfApplied, .pdfActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pdfHeading {
+  color: var(--eco-accent);
+  font-weight: 600;
+}
+
+.pdfSuggestion strong {
+  color: var(--eco-fg);
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.pdfNotes {
+  white-space: pre-wrap;
+  max-height: min(18dvh, 124px);
+  overflow-y: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.pdfApplied {
+  justify-content: space-between;
+}
+
+.pdfActions :global(.ant-btn) {
+  flex: 1 1 auto;
+  white-space: normal;
+  height: auto;
+  min-height: 34px;
+  line-height: 1.35;
+}
+
 .noteUnread {
   color: var(--eco-fg);
   font-weight: 500;
@@ -203,6 +265,8 @@
 
 @media (max-width: 767px), (pointer: coarse) {
   .page :global(.ant-btn),
+  .pdfActions :global(.ant-btn),
+  .pdfApplied :global(.ant-btn),
   .dialog :global(.ant-modal-footer .ant-btn),
   .dialog :global(.ant-modal-close),
   .pageHead :global(.ant-segmented-item-label),

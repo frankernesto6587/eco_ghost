@@ -40,6 +40,25 @@ export function canDecide(item: ApprovalItem) {
   return item.status === 'PENDING' && item.canApprove === true && Number.isSafeInteger(item.version) && item.version > 0;
 }
 
+export interface DocumentProposal {
+  entryId: string;
+  version: number;
+  description: string;
+  notes: string;
+  expiresAt: string;
+}
+
+/** Una vista antigua o ambigua del PDF nunca sustituye el texto de otra solicitud. */
+export function documentProposal(rows: unknown, item: ApprovalItem, now: number): DocumentProposal | undefined {
+  if (!Array.isArray(rows) || item.kind !== 'EXPENSE' || !canDecide(item)) return;
+  const matches = rows.filter((row): row is DocumentProposal => (
+    row?.entryId === item.id && row.version === item.version &&
+    typeof row.description === 'string' && !!row.description.trim() &&
+    typeof row.notes === 'string' && typeof row.expiresAt === 'string' && Date.parse(row.expiresAt) > now
+  ));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 /** Conserva exactamente las versiones revisadas. Nunca toma una versión nueva al confirmar. */
 export function currentSelection(selected: ApprovalRef[], items: ApprovalItem[]) {
   if (!selected.length || selected.length > maxApprovals || new Set(selected.map((r) => r.id)).size !== selected.length) {

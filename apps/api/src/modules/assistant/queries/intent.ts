@@ -218,7 +218,9 @@ export function plan(s: string, now: Date, catalog: Catalog, aliases: unknown, l
     return null;
   }
   if (kind === 'opening') s = openingDates(s,now);
-  const { span, compare, against } = parsePeriod(s, now, prior?.range);
+  // Una conversión del mismo informe hereda sus filtros. Solo una referencia
+  // temporal explícita puede reemplazar el período.
+  const { span, compare, against } = parsePeriod(turn.periodText ?? s, now, prior?.range);
   const range = span ?? prior?.range ?? (kind==='opening'?{from:dayKey(now),to:dayKey(now)}:current(now));
   if (kind === 'opening' && (dayjs.utc(range.to).diff(dayjs.utc(range.from),'day')>=7 || range.to>dayKey(now))) {
     throw new Clarify('Elige entre 1 y 7 días de apertura, hasta hoy.');

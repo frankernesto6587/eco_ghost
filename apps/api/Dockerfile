@@ -44,6 +44,11 @@ RUN npx nest build
 # ── Stage 3: Production ───────────────────────────────────────────
 FROM node:20-alpine AS production
 
+# Extracción de PDF y OCR español locales. prlimit y enosys acotan los lectores.
+RUN apk add --no-cache poppler-utils tesseract-ocr tesseract-ocr-data-spa util-linux-misc \
+    && command -v pdfinfo && command -v pdftotext && command -v pdftoppm \
+    && command -v prlimit && command -v enosys && tesseract --list-langs | grep -qx spa
+
 RUN corepack enable && corepack prepare pnpm@10.28.1 --activate
 
 WORKDIR /app

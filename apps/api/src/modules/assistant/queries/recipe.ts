@@ -5,6 +5,7 @@ import { catalog, reportTool } from '../read-catalog';
 import { context, Query } from './intent';
 import { current, monthToDate, parsePeriod, Period, previous } from './period';
 import { followUpCue, runningMonth } from './follow-up';
+import { mentionsReport } from './semantic-plan';
 
 export type Recipe = {
   reports: Query[];
@@ -19,7 +20,7 @@ const standalone = /^(?:cuanto|cuanta|cual|dime|(?:mis )?(?:gastos?|ingresos?)|r
 
 export function canMatch(text: string) {
   const s = normalize(text).replace(/[¿?]/g, '').trim();
-  return text.length <= 700 && standalone.test(s) && !followUpCue(s) &&
+  return text.length <= 700 && standalone.test(s) && !followUpCue(s) && !mentionsReport(s) &&
     !/^(?:cual fue el mayor|cual fue la mayor)\b/.test(s) &&
     !/\b(?:anterior al|mismo|otra vez|tambien|solo|registra|anota|apunta|reporta|avisa|guarda|elimina)\b/.test(s);
 }
@@ -35,13 +36,13 @@ export function signature(a: Access, text: string) {
   ])).digest('hex');
 }
 
-export function recipe(a: Access, reports: Query[], original: string, now: Date): Recipe | undefined {
+export function recipe(a: Access, reports: Query[], original: string, now: Date, datedText = original): Recipe | undefined {
   if (!reports.length || reports.some(q =>
     q.kind.startsWith('sim') || ['purchase','trend','habits','opening'].includes(q.kind) ||
     q.subject || q.purchaseRef || q.amount || q.rate || q.percent || q.target)) return;
   const q = reports[0];
   if (q.compare && !same(q.compare, previous(q.range))) return;
-  const text = normalize(original).replace(/[¿?]/g, '').trim();
+  const text = normalize(datedText).replace(/[¿?]/g, '').trim();
   const window = runningMonth(text) ? 'este mes hasta hoy' : windows.exec(text)?.[0];
   const relative = window && same(q.range, parsePeriod(window, now).span) ? window
     : !q.dated && same(q.range, current(now)) ? 'este mes' : undefined;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, App, Button, Checkbox, DatePicker, Form, Input, Modal, Segmented, Select, Spin, Tag, TreeSelect } from 'antd';
+import { FileText, Undo2 } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
@@ -13,6 +14,7 @@ import { useAuthStore } from '@/store/auth.store';
 import { invalidateMoneyQueries } from '@/lib/invalidateMoney';
 import {
   approvalChanges, approvalRefreshMs, batchErrors, canDecide, changedApproval, currentSelection, deniedApprovalAccess, maxApprovals,
+  documentProposal, type DocumentProposal,
 } from '@/lib/approvals';
 import { QueryError } from '@/components/feedback';
 import { categoriesFor, flattenCategories } from '@/lib/categoryTree';
@@ -52,11 +54,63 @@ interface EditForm {
   toAmount?: NumberDraft;
 }
 
+type SuggestedFields = Pick<EditForm, 'description' | 'notes'>;
+
+function PdfSuggestion({ proposal, busy }: { proposal?: DocumentProposal; busy: boolean }) {
+  const form = Form.useFormInstance<EditForm>();
+  const [undo, setUndo] = useState<{ before: SuggestedFields; applied: SuggestedFields }>();
+  const [expired, setExpired] = useState<string>();
+  const until = proposal?.expiresAt;
+  useEffect(() => {
+    if (!until) return;
+    const timer = window.setTimeout(() => setExpired(until), Date.parse(until) - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [until]);
+
+  function apply(withNotes: boolean) {
+    if (busy || !proposal || Date.parse(proposal.expiresAt) <= Date.now()) return;
+    const before = { description: form.getFieldValue('description'), notes: form.getFieldValue('notes') ?? '' };
+    const applied = { description: proposal.description, ...(withNotes && { notes: proposal.notes }) };
+    setUndo({ before, applied });
+    form.setFieldsValue(applied);
+  }
+  function restore() {
+    if (busy || !undo) return;
+    // Respetar las ediciones posteriores, incluida la nota generada por la calculadora.
+    for (const name of ['description', 'notes'] as const) {
+      if (undo.applied[name] !== undefined && form.getFieldValue(name) === undo.applied[name]) {
+        form.setFieldValue(name, undo.before[name]);
+      }
+    }
+    setUndo(undefined);
+  }
+
+  if (undo) return (
+    <div className={css.pdfApplied}>
+      <span role="status">{undo.applied.notes !== undefined ? 'Descripción y notas' : 'Descripción'} del PDF en el formulario.</span>
+      <Button htmlType="button" icon={<Undo2 size={15} />} disabled={busy} onClick={restore}>Deshacer</Button>
+    </div>
+  );
+  if (!proposal || expired === until) return null;
+  return (
+    <section className={css.pdfSuggestion} aria-label="Sugerencia del PDF">
+      <div className={css.pdfHeading}><FileText size={16} aria-hidden /> Sugerencia del PDF</div>
+      <strong>{proposal.description}</strong>
+      <div className={css.pdfNotes}>{proposal.notes}</div>
+      <div className={css.pdfActions}>
+        <Button htmlType="button" disabled={busy} onClick={() => apply(true)}>Usar descripción y notas</Button>
+        <Button htmlType="button" disabled={busy} onClick={() => apply(false)}>Solo descripción</Button>
+      </div>
+      <span>Revisa los cambios antes de pulsar Aprobar.</span>
+    </section>
+  );
+}
+
 export default function ApprovalsPage() {
   const orgId = useAuthStore((s) => s.currentOrg?.id);
   const userId = useAuthStore((s) => s.user?.id);
-  const { canWrite, canApprove } = usePermissions();
-  const session = `${orgId}:${userId}:${canApprove}`;
+  const { canWrite, canApprove, role } = usePermissions();
+  const session = `${orgId}:${userId}:${role}`;
   const [denied, setDenied] = useState<string>();
   const onDenied = useCallback(() => setDenied(session), [session]);
   if (!canWrite || !orgId || !userId) return null;
@@ -64,11 +118,11 @@ export default function ApprovalsPage() {
   if (denied === session) {
     return <QueryError message="Cambió tu acceso a Aprobaciones. Comprueba tus permisos." onRetry={() => setDenied(undefined)} />;
   }
-  return <Inbox key={session} {...{ orgId, userId, canApprove, onDenied }} />;
+  return <Inbox key={session} {...{ orgId, userId, canApprove, role, onDenied }} />;
 }
 
-function Inbox({ orgId, userId, canApprove, onDenied }: {
-  orgId: string; userId: string; canApprove: boolean; onDenied: () => void;
+function Inbox({ orgId, userId, canApprove, role, onDenied }: {
+  orgId: string; userId: string; canApprove: boolean; role: string; onDenied: () => void;
 }) {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
@@ -218,7 +272,7 @@ function Inbox({ orgId, userId, canApprove, onDenied }: {
       amount: transactionAmount(item.from.amount, item.notes),
       accountId: item.from.accountId,
       categoryId: item.category?.id ?? null,
-      notes: item.notes ?? undefined,
+      notes: item.notes ?? '',
       toAccountId: item.to?.accountId,
       toAmount: item.to ? item.to.amount / 100 : undefined,
     });
@@ -272,6 +326,22 @@ function Inbox({ orgId, userId, canApprove, onDenied }: {
   }, [busy, stale, selected.length, validSelection, listQuery.isLoading, listQuery.isError, message]);
 
   const editingItem = editing?.item;
+  const expense = readable && !stale && canApprove && scope === 'review' && editing?.mode === 'approve' &&
+    editingItem?.kind === 'EXPENSE' && canDecide(editingItem) ? editingItem : undefined;
+  // Una sola lectura personal para toda la bandeja. Si falla, el formulario sigue disponible.
+  const suggestions = useQuery({
+    queryKey: ['approvals', 'document-proposals', orgId, userId, role],
+    enabled: !!expense,
+    queryFn: ({ signal }) => {
+      assertRecipient(orgId, userId);
+      return approvalsService.documentProposals(signal);
+    },
+    retry: false,
+    gcTime: 0,
+    staleTime: 10_000,
+    refetchOnWindowFocus: 'always',
+    refetchInterval: approvalRefreshMs,
+  });
   const watchedAccountId = Form.useWatch('accountId', form);
   const fromAccount = accounts.find((a) => a.id === watchedAccountId);
   const isDebt = editingItem?.kind === 'DEBT_CREATE' || editingItem?.kind === 'DEBT_PAYMENT';
@@ -458,7 +528,7 @@ function Inbox({ orgId, userId, canApprove, onDenied }: {
       </Modal>
 
       <Modal
-        className={css.dialog}
+        className={expense ? `${css.dialog} ${css.expenseDialog}` : css.dialog}
         open={readable && !!editing && !stale}
         title={editing?.mode === 'approve' ? 'Corregir y aprobar' : editing?.item.status === 'REJECTED' ? 'Corregir y reenviar' : 'Editar envío'}
         okText={editing?.mode === 'approve' ? 'Aprobar' : 'Guardar'}
@@ -469,6 +539,9 @@ function Inbox({ orgId, userId, canApprove, onDenied }: {
         destroyOnClose
       >
         <Form form={form} layout="vertical" requiredMark={false} onFinish={submitEdit}>
+          {expense && <PdfSuggestion key={`${expense.id}:${expense.version}`} busy={busy}
+            proposal={suggestions.isSuccess && suggestions.isFetchedAfterMount
+              ? documentProposal(suggestions.data, expense, Date.now()) : undefined} />}
           <Form.Item name="description" label="Descripción" rules={[{ required: true, whitespace: true, message: 'Falta la descripción' }]}>
             <Input />
           </Form.Item>

@@ -11,13 +11,59 @@ const vite = await createServer({
 });
 after(() => vite.close());
 
-const { approvalChanges, approvedDebts, canDecide, currentSelection, batchErrors, deniedApprovalAccess, requiresApprovalScreen } =
+const { approvalChanges, approvedDebts, canDecide, currentSelection, batchErrors, deniedApprovalAccess, documentProposal, requiresApprovalScreen } =
   await vite.ssrLoadModule('/src/lib/approvals.ts');
 const { approvalsService } = await vite.ssrLoadModule('/src/services/approvals.service.ts');
 const { api } = await vite.ssrLoadModule('/src/services/api.ts');
 
 const a = { id: 'a', version: 4, aiAssisted: true, status: 'PENDING', canApprove: true, description: 'Gym' };
 const b = { ...a, id: 'b', version: 2, description: 'Agua' };
+
+test('solo ofrece una sugerencia de PDF para el gasto pendiente y la versión que el revisor puede decidir', () => {
+  const item = { ...a, kind: 'EXPENSE' };
+  const now = Date.parse('2026-12-19T14:00:00Z');
+  const row = {
+    entryId: a.id, version: a.version, description: 'Gimnasio',
+    notes: 'Pago del mes\nCuota mensual', expiresAt: new Date(now + 1000).toISOString(),
+  };
+  assert.equal(documentProposal([null, { ...row, version: 2 }, row], item, now), row);
+  assert.equal(documentProposal([row], item, now + 1000), undefined);
+  for (const overrides of [
+    { id: b.id }, { kind: 'INCOME' }, { status: 'REJECTED' }, { status: 'APPROVED' },
+    { version: 5 }, { canApprove: false },
+  ]) {
+    assert.equal(documentProposal([row], { ...item, ...overrides }, now), undefined);
+  }
+  for (const rows of [
+    null, {}, [], [row, row], [{ ...row, notes: 0 }], [{ ...row, description: ' ' }],
+    [{ ...row, expiresAt: 'ayer' }], [{ ...row, version: '4' }],
+  ]) {
+    assert.equal(documentProposal(rows, item, now), undefined);
+  }
+});
+
+test('la consulta de PDF carga todas las propuestas sin enviar datos del formulario y se puede cancelar', async () => {
+  const controller = new AbortController();
+  const original = api.defaults.adapter;
+  let calls = 0;
+  try {
+    api.defaults.adapter = async (config) => {
+      calls++;
+      assert.equal(config.url, '/assistant/document-proposals');
+      assert.equal(config.method, 'get');
+      assert.equal(config.signal, controller.signal);
+      assert.equal(config.params, undefined);
+      assert.equal(config.data, undefined);
+      return { data: [], status: 200, headers: {}, statusText: 'OK', config };
+    };
+    assert.deepEqual(await approvalsService.documentProposals(controller.signal), []);
+    controller.abort();
+    await assert.rejects(approvalsService.documentProposals(controller.signal), { code: 'ERR_CANCELED' });
+    assert.equal(calls, 1);
+  } finally {
+    api.defaults.adapter = original;
+  }
+});
 
 test('guardar un envío intacto no genera un PATCH ni reenvía un rechazo', () => {
   const day = '2026-12-19';

@@ -1,3 +1,4 @@
+import { forgetReceipts } from '../telegram/telegram-routes';
 import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { Prisma, TelegramOutbox } from '@prisma/client';
@@ -76,6 +77,7 @@ export class Delivery {
       where: { expiresAt: { lte: now }, OR: [{ transcript: { not: null } }, { extraction: { not: null } }] },
       data: { transcript: null, extraction: null },
     });
+    await forgetReceipts(db, { documentExpiresAt: { lte: now } });
     await db.assistantContext.deleteMany({ where: { expiresAt: { lte: now } } });
     await db.assistantBatch.updateMany({
       where: { state: { in: ['ACTIVE', 'PAUSED', 'REVIEW'] }, expiresAt: { lte: now } },

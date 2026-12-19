@@ -46,10 +46,15 @@ export interface Operation {
 export function emptyOperation(): Operation {
   return { fields: {}, confirmed: [], ambiguous: [], version: 1 };
 }
+// Cada valor es un fragmento literal de su propia lectura o la cadena vacía.
+// No contiene parámetros generados, referencias a objetos de Eco ni resultados.
+export const readFields = ['subject', 'reference', 'period', 'currency'] as const;
+export type ReadEvidence = Record<(typeof readFields)[number], string>;
 export type Interpretation = {
   intent: 'NEW' | 'CHANGE' | 'ANSWER' | 'AMBIGUOUS' | 'READ';
   reads?: string[];
   toolPlans?: ReadTool[][];
+  readEvidence?: ReadEvidence[];
   operations: { target: number; operation: Operation }[];
 };
 export const normalize = (s: string) =>
@@ -179,6 +184,7 @@ export const schema = strict({
     items: strict({
       quote: { type: 'string' },
       tools: { type: 'array', items: { type: 'string', enum: toolIds } },
+      evidence: strict(Object.fromEntries(readFields.map(key => [key, { type: 'string' }]))),
     }),
   },
   operations: {

@@ -73,6 +73,7 @@ function setup(role: Role = Role.OWNER) {
     },
     assistantPreference: { updateMany: jest.fn() },
     assistantBatch: { updateMany: jest.fn() },
+    assistantInput: { updateMany: jest.fn() },
     auditLog: { create: jest.fn() },
   };
   const controller = new OpenAIController(new Configuration(mock as unknown as PrismaService));
@@ -147,6 +148,10 @@ describe('Credencial por organización', () => {
       configured: true, active: true, ready: true, version: data.version, updatedAt: new Date(200).toISOString(),
     });
     expect(mock.assistantSettings.update).toHaveBeenCalledWith({ where: { orgId }, data: { updatedAt: expect.any(Date) } });
+    expect(mock.assistantInput.updateMany).toHaveBeenCalledWith({
+      where: { orgId, documentContext: { not: null } },
+      data: { documentContext: null, documentExpiresAt: null, documentVersion: { increment: 1 } },
+    });
     expect(mock.assistantPreference.updateMany).toHaveBeenCalledWith({
       where: { orgId }, data: { consentAt: null, consentScope: null },
     });

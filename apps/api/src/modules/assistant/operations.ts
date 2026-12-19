@@ -46,7 +46,8 @@ export function emptyOperation(): Operation {
   return { fields: {}, confirmed: [], ambiguous: [], version: 1 };
 }
 export type Interpretation = {
-  intent: 'NEW' | 'CHANGE' | 'ANSWER' | 'AMBIGUOUS';
+  intent: 'NEW' | 'CHANGE' | 'ANSWER' | 'AMBIGUOUS' | 'READ';
+  reads?: string[];
   operations: { target: number; operation: Operation }[];
 };
 export const normalize = (s: string) =>
@@ -170,7 +171,8 @@ const strict = (properties: Record<string, unknown>) => ({
 });
 const intents = ['NEW', 'CHANGE', 'ANSWER', 'AMBIGUOUS'] as const;
 export const schema = strict({
-  intent: { type: 'string', enum: intents },
+  intent: { type: 'string', enum: [...intents, 'READ'] },
+  reads: { type: 'array', items: { type: 'string' } },
   operations: {
     type: 'array',
     items: strict({

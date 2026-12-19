@@ -30,6 +30,7 @@ export type Action = {
     | 'edit'
     | 'field'
     | 'pick'
+    | 'confirmConcept'
     | 'clear'
     | 'add'
     | 'confirm'
@@ -59,12 +60,27 @@ export const isSelected = (row: Row) => isDraft(row) && row.draft.selected;
 export const visible = (d: AssistantDraft) => d.state !== 'REMOVED';
 const short = (s: string, n = 55) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 const heading = (r: Resolved) => [r.display.kind ?? 'Operación', r.display.description].filter(Boolean).join(' · ');
+const partLimit = 150;
+const doubtfulConcept = (r: Resolved) =>
+  r.op.fields.kind === 'EXPENSE' && r.op.ambiguous.includes('description');
+
+export const conceptPrefix = 'a:c:';
+export function canConfirmConcept(r: Resolved) {
+  // El extractor solo conserva citas presentes en la fuente. No usar sugerencias,
+  // marcadores de campo vacío ni un título que Telegram mostrará recortado.
+  const quote = r.op.fields.description;
+  return doubtfulConcept(r) && r.values.kind === 'EXPENSE' &&
+    !r.op.confirmed.includes('description') && typeof quote === 'string' &&
+    quote === quote.trim() && /\p{L}/u.test(quote) && !/[\p{C}\p{Zl}\p{Zp}]/u.test(quote) &&
+    quote === r.display.description && heading(r).length <= partLimit;
+}
 
 export function details(r: Resolved, compact = false, full = false) {
   const { display: v } = r;
+  const doubtful = doubtfulConcept(r);
   const parts = [
     heading(r),
-    [r.amount ? money(r.amount) : (v.amount ?? '¿Importe?'), v.currency, r.defaultCurrency && '(según /cuenta)', v.account].filter(Boolean).join(' '),
+    [doubtful && 'Importe ·', r.amount ? money(r.amount) : (v.amount ?? '¿Importe?'), v.currency, r.defaultCurrency && '(según /cuenta)', v.account].filter(Boolean).join(' '),
   ];
   if (v.toAccount || v.toAmount)
     parts.push(
@@ -84,11 +100,15 @@ export function details(r: Resolved, compact = false, full = false) {
   if (more.length) parts.push(more.join(' · '));
   const inferred = fields.filter((f) => r.origin[f] === 'inferido' && !['currency', 'toCurrency'].includes(f));
   if (inferred.length && !compact) parts.push('Inferido · ' + inferred.map((f) => labels[f]).join(', '));
-  if (r.problems.length)
-    parts.push('⚠ ' + r.problems.map((f) => labels[f] + (r.origin[f] === 'ambiguo' ? ' (?)' : '')).join(', '));
+  if (doubtful) parts.push(canConfirmConcept(r)
+    ? '⚠ Concepto dudoso. Confírmalo o edítalo en el borrador.'
+    : '⚠ Concepto dudoso. Edita el concepto para continuar.');
+  const problems = r.problems.filter((f) => !doubtful || f !== 'description');
+  if (problems.length)
+    parts.push('⚠ ' + problems.map((f) => labels[f] + (r.origin[f] === 'ambiguo' ? ' (?)' : '')).join(', '));
   if (r.duplicate) parts.push('⚠ Posible duplicado');
   if (r.warning) parts.push('⚠ ' + r.warning);
-  return parts.map((p) => (full ? p : short(p, 150))).join(compact ? ' · ' : '\n');
+  return parts.map((p) => (full ? p : short(p, partLimit))).join(compact && !doubtful ? ' · ' : '\n');
 }
 export function totals(rows: Row[]) {
   const totals = new Map<string, number>();
@@ -139,7 +159,8 @@ export function render(a: Access, b: Batch, rows: Row[], screen: Screen, voice: 
   ]);
   const key = process.env.TELEGRAM_DATA_KEY!;
   function button(text: string, action: Action) {
-    const prefix = ['a', b.id, b.version.toString(36), actions.size.toString(36)].join(':');
+    const route = action.op === 'confirmConcept' ? conceptPrefix : 'a:';
+    const prefix = route + [b.id, b.version.toString(36), actions.size.toString(36)].join(':');
     const mac = createHmac('sha256', key)
       .update(snapshot)
       .update(JSON.stringify([prefix, action, text]))
@@ -266,6 +287,14 @@ export function render(a: Access, b: Batch, rows: Row[], screen: Screen, voice: 
           button((row.draft.selected ? '✓ ' : '○ ') + (n + 1), { op: 'toggle', index: n }),
           button('Editar ' + (n + 1), { op: 'edit', index: n }),
         ]);
+        if (name === 'summary' && b.state === 'ACTIVE' && !row.draft.entryId && doubtfulConcept(row.r)) {
+          const suffix = rows.length === 1 ? '' : ' ' + (n + 1);
+          if (canConfirmConcept(row.r) && lines.join('\n\n').length <= 4096) {
+            one('Confirmar concepto' + suffix, { op: 'confirmConcept', index: n, value: row.draft.id });
+          } else {
+            one('Editar concepto' + suffix, { op: 'field', index: n, field: 'description' });
+          }
+        }
         const alternative = direct && row.r.suggestions.currency;
         const quick = [];
         if (row.r.values.kind === 'EXPENSE' && row.r.problems.includes('account')) {

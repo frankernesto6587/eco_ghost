@@ -170,7 +170,7 @@ suite('OpenAI por organización con PostgreSQL y proveedor simulado', () => {
             choices: [
               {
                 finish_reason: 'stop',
-                message: { content: JSON.stringify({ intent: 'AMBIGUOUS', operations: [] }) },
+                message: { content: JSON.stringify({ intent: 'AMBIGUOUS', operations: [], reads: [] }) },
               },
             ],
             usage: { prompt_tokens: 100, completion_tokens: 20 },

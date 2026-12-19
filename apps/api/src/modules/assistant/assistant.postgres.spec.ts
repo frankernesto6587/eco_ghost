@@ -10,12 +10,13 @@ import { TelegramClient, TelegramError, TelegramOptions } from '../telegram/tele
 import { TelegramInboxWorker } from '../telegram/telegram-inbox.worker';
 import { ApprovalsService } from '../approvals/approvals.service';
 import { Configuration, defaults } from './configuration';
-import { CompatibleProvider } from './providers';
+import { CompatibleProvider, ProviderFailure } from './providers';
 import { AssistantService } from './assistant.service';
 import { Delivery } from './delivery';
 import { DirectController } from './direct.controller';
 import { SettingsController } from './settings.controller';
-import { calendar, parseInterpretation } from './operations';
+import { calendar } from './operations';
+import { parseMessagePlan } from './message-plan';
 
 const url = process.env.ECO_TEST_DATABASE_URL;
 const real = url ? describe : describe.skip;
@@ -47,8 +48,27 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     answerCallback: jest.fn(async () => undefined),
   };
   const transcribe = jest.fn();
+  const costQuestion = 'El costo de las tejas que compré ayer, ¿cuánto fue?';
+  const rephrasedCost = 'Las tejas que compré ayer, ¿cuánto me costaron?';
+  const lunchMessages = [
+    'Tengo una diferencia de 350 pesos, creo que pagué un almuerzo. Repórtalo en comida.',
+    'No estoy seguro de si los 350 pesos fueron por un almuerzo. Regístralo en comida.',
+  ];
+  // El doble recibe el mensaje íntegro. Sus lecturas son citas de los casos de prueba,
+  // independientes de las reglas con las que Eco resuelve después cada consulta.
+  const questions = [
+    costQuestion,
+    rephrasedCost,
+    '¿Y cada una?',
+    '¿Cuánto gasté en agua este mes?',
+    '¿Y el mes pasado?',
+    'dime cuánto me costaron las tejas ayer',
+    'dime cuánto gasté en agua este mes',
+  ];
   const interpret = jest.fn(async (_: unknown, text: string) => {
-    const rows = [...text.matchAll(/(\d+) (gym|agua|comida|combustible)/g)].map((m) => ({
+    const reads = questions.filter((q) => text.includes(q)).sort((a, b) => text.indexOf(a) - text.indexOf(b));
+    const writes = reads.reduce((rest, question) => rest.replace(question, ''), text);
+    const rows = [...writes.matchAll(/(\d+) (gym|agua|comida|combustible)/g)].map((m) => ({
       target: 0,
       kind: 'EXPENSE',
       debtType: '',
@@ -58,11 +78,27 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
         ['category', m[2]],
         ['account', 'Caja'],
       ]
-        .filter(([, v]) => text.includes(v))
+        .filter(([, v]) => writes.includes(v))
         .map(([field, quote]) => ({ field, quote, ambiguous: false })),
     }));
-    return { result: parseInterpretation({ intent: 'NEW', operations: rows }, text), input: 100, output: 100 };
+    if (lunchMessages.includes(text)) {
+      rows.push({
+        target: 0,
+        kind: 'EXPENSE',
+        debtType: '',
+        facts: [
+          { field: 'amount', quote: '350', ambiguous: false },
+          { field: 'currency', quote: 'pesos', ambiguous: false },
+          { field: 'description', quote: 'un almuerzo', ambiguous: true },
+          { field: 'category', quote: 'comida', ambiguous: false },
+        ],
+      });
+    }
+    const intent = rows.length ? 'NEW' : reads.length ? 'READ' : 'AMBIGUOUS';
+    const result = parseMessagePlan({ intent, reads, operations: rows }, text);
+    return { result, input: 100, output: 100 };
   });
+  const interpretedSince = (offset: number) => interpret.mock.calls.slice(offset).map(([, text]) => text);
   async function start() {
     const mod = await Test.createTestingModule({
       imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), PrismaModule, TelegramModule],
@@ -215,6 +251,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     process.env = initial;
   });
   it('dos audios, webhook repetido, reinicio, corrección, lote, doble clic y revisión desde otro canal', async () => {
+    const calls = interpret.mock.calls.length;
     transcribe
       .mockResolvedValueOnce('3000 gym y 700 agua Caja')
       .mockResolvedValueOnce('5000 combustible y 2500 comida Caja');
@@ -242,6 +279,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     await expect(app.get(AssistantService).handleUpdate(correction)).rejects.toThrow(TelegramError);
     await app.get(AssistantService).handleUpdate(correction);
     expect(transcribe).toHaveBeenCalledTimes(previousCalls + 1);
+    expect(interpretedSince(calls)).toEqual(['3000 gym y 700 agua Caja', '5000 combustible y 2500 comida Caja']);
     expect(sent.get(id)?.text).toContain('Compara los importes');
     expect(sent.get(id)?.text).toContain('3100.00');
     await click(id, 'Aplicar corrección');
@@ -317,6 +355,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       ['3000 gym\n700 agua Caja', 2],
     ] as const) {
       const messageId = ++message;
+      const calls = interpret.mock.calls.length;
       await post({ update_id: ++updateId, message: { ...base, message_id: messageId, text } });
       await flush();
       const input = await db.assistantInput.findUniqueOrThrow({
@@ -325,7 +364,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       });
       expect(input.drafts).toHaveLength(count);
       expect(input.drafts.every((d) => d.entryId === null)).toBe(true);
-      expect(interpret.mock.calls.at(-1)?.[1]).toBe(text.replace('/ia ', ''));
+      expect(interpretedSince(calls)).toEqual([text.replace('/ia ', '')]);
     }
     expect(await db.transaction.count({ where: { orgId } })).toBe(before);
     await expect(
@@ -336,7 +375,9 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     ).resolves.toBe(false);
   });
   it('un audio anclado a la creación del tema es un lote independiente', async () => {
-    transcribe.mockResolvedValueOnce('Registra 200 comida Caja. ¿Cuánto gasté en agua este mes?');
+    const calls = interpret.mock.calls.length;
+    const text = 'Registra 200 comida Caja. ¿Cuánto gasté en agua este mes?';
+    transcribe.mockResolvedValueOnce(text);
     const update = audio(threadId);
     await post(update);
     await flush();
@@ -346,7 +387,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     });
     expect(input.replyTo).toBeNull();
     expect(input.drafts).toHaveLength(1);
-    expect(interpret.mock.calls.at(-1)?.[1]).toBe('Registra 200 comida Caja');
+    expect(interpretedSince(calls)).toEqual([text]);
     expect([...sent.values()].filter((m) => m.chat === BigInt(telegramId)).at(-1)?.text).toMatch(/700[.,]00/);
   });
   it('descarta audios recibidos antes del consentimiento actual, sin iniciar la descarga', async () => {
@@ -371,9 +412,10 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     });
     transcribe.mockResolvedValueOnce('eran 950');
     interpret.mockResolvedValueOnce({
-      result: parseInterpretation(
+      result: parseMessagePlan(
         {
           intent: 'CHANGE',
+          reads: [],
           operations: [
             { kind: '', debtType: '', target: 0, facts: [{ field: 'amount', quote: '950', ambiguous: false }] },
           ],
@@ -552,7 +594,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     await post({ ...unrelated, message: { ...unrelated.message, reply_to_message: { message_id: reportId } } });
     await flush();
     expect(sent.get(message)?.text).toContain('No puedo asociar');
-    expect(interpret).toHaveBeenCalledTimes(prior);
+    expect(interpretedSince(prior)).toEqual(['¿Cuánto gasté en agua este mes?', '¿Y el mes pasado?']);
     await post(privateText('560 gym Caja'));
     await flush();
     expect(interpret.mock.calls.at(-1)?.[1]).toBe('560 gym Caja');
@@ -569,6 +611,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     await post(voice);
     await post(voice);
     await flush();
+    expect(interpretedSince(prior + 2)).toEqual(['560 gym Caja', '820 comida Caja']);
     const form = await db.assistantDraft.findFirstOrThrow({
       where: { input: { chatId: BigInt(telegramId), messageId: voice.message.message_id } },
       include: { batch: true },
@@ -633,6 +676,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       const first = { enabled: true, consentVersion: original.consentVersion };
       await expect(direct.change(orgId, userId, first)).rejects.toThrow('Desactiva primero');
       const before = bot.send.mock.calls.length;
+      const calls = interpret.mock.calls.length;
       await post({
         update_id: ++updateId,
         message: {
@@ -644,6 +688,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       });
       await flush();
       expect(bot.send).toHaveBeenCalledTimes(before + 1);
+      expect(interpret).toHaveBeenCalledTimes(calls);
       expect(bot.send.mock.calls.at(-1)?.[1]).toContain('Eco · Solo privado');
       await direct.change(other.id, userId, { enabled: false, consentVersion });
       await direct.change(orgId, userId, first);
@@ -707,6 +752,17 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       return messageId;
     }
 
+    const buttons = (target: number) => sent.get(target)?.options.buttons?.flat() ?? [];
+    async function press(target: number, label: string, actor = telegramId) {
+      const data = buttons(target).find((button) => button.text.includes(label))?.callback_data;
+      if (!data) throw new Error('Botón ausente ' + label + ' en ' + JSON.stringify(sent.get(target)));
+      await post({
+        update_id: ++updateId,
+        callback_query: { id: String(updateId), from: { id: actor }, data, message: { ...topic, message_id: target } },
+      });
+      await flush();
+    }
+
     it('comprueba el cálculo en privado, entiende «cada una» y propone otra moneda sin cambiar el gasto', async () => {
       const orgId = organizationId;
       const { consentVersion } = await app.get(SettingsController).settings(orgId, userId);
@@ -735,11 +791,11 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       };
       try {
         const calls = interpret.mock.calls.length;
-        const first = await send('El costo de las tejas que compré ayer, ¿cuánto fue?');
+        const first = await send(costQuestion);
         expect(first.text).toContain('4 × 1250.00 = 5000.00 MN');
         const follow = await send('¿Y cada una?',message);
         expect(follow.text).toContain('Precio por unidad deducido de la nota · 1250.00 MN');
-        expect(interpret).toHaveBeenCalledTimes(calls);
+        expect(interpretedSince(calls)).toEqual([costQuestion, '¿Y cada una?']);
         expect(await db.assistantDraft.count({where:{batch:{orgId}}})).toBe(0);
         const draft = await send('Registra 22 comida');
         expect(draft.text).toContain('22.00 MN');
@@ -758,13 +814,14 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
         const group = sent.get(form.batch.messageId!)!;
         expect(group.text).toContain('22.00 MN');
         expect(JSON.stringify(group.options.buttons)+group.text).not.toMatch(/Usar USD|últimos 3 gastos/);
+        expect(interpretedSince(calls + 2)).toEqual(['Registra 22 comida', 'Registra 22 comida']);
         expect(await db.transaction.count({where:{orgId}})).toBe(4);
       } finally {
         await access.change(orgId,userId,{enabled:false,consentVersion});
       }
     });
 
-    it('responde en privado al coste reformulado por voz y texto, y solo interpreta el registro de un audio mixto', async () => {
+    it('interpreta una vez cada consulta y audio mixto completos y responde al coste en privado', async () => {
       const where = { orgId: organizationId };
       const yesterday = parseEntryDate(calendar('ayer', new Date())!);
       const expense = { ...where, accountId: localId, createdBy: userId, date: yesterday, type: 'EXPENSE' as const };
@@ -780,8 +837,6 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       const original = await ledger();
       const calls = interpret.mock.calls.length;
       const voices = transcribe.mock.calls.length;
-      const first = 'El costo de las tejas que compré ayer, ¿cuánto fue?';
-      const second = 'Las tejas que compré ayer, ¿cuánto me costaron?';
       const checkReply = (from: number) => {
         const replies = bot.send.mock.calls.slice(from);
         const direct = replies.filter(([to]) => to === BigInt(telegramId));
@@ -793,11 +848,12 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
         expect(group.some((text) => /por privado/i.test(text))).toBe(true);
         expect(group.join(' ')).not.toMatch(/tejas|transporte|16543|desglose/i);
       };
-      for (const [text, voice] of [[first, true], [second, true], [first, false]] as const) {
+      for (const [text, voice] of [[costQuestion, true], [rephrasedCost, true], [costQuestion, false]] as const) {
         const from = bot.send.mock.calls.length;
+        const prior = interpret.mock.calls.length;
         await receive(text, voice);
         checkReply(from);
-        expect(interpret).toHaveBeenCalledTimes(calls);
+        expect(interpretedSince(prior)).toEqual([text]);
         expect(await db.assistantDraft.count({ where: { batch: where } })).toBe(0);
         expect(await db.telegramExpenseDraft.count({ where })).toBe(0);
         expect(await ledger()).toEqual(original);
@@ -805,10 +861,10 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       expect(transcribe).toHaveBeenCalledTimes(voices + 2);
 
       const from = bot.send.mock.calls.length;
-      const messageId = await receive('Registra 820 comida Caja y dime cuánto me costaron las tejas ayer', true);
+      const mixed = 'Registra 820 comida Caja y dime cuánto me costaron las tejas ayer';
+      const messageId = await receive(mixed, true);
       checkReply(from);
-      expect(interpret).toHaveBeenCalledTimes(calls + 1);
-      expect(interpret.mock.calls.at(-1)?.[1]).toBe('Registra 820 comida Caja');
+      expect(interpretedSince(calls)).toEqual([costQuestion, rephrasedCost, costQuestion, mixed]);
       const drafts = await db.assistantDraft.findMany({ where: { batch: where }, include: { input: true } });
       expect(drafts).toHaveLength(1);
       expect(drafts[0]).toMatchObject({
@@ -823,6 +879,168 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       expect(await db.auditLog.count({ where: { ...where, entity: { in: ['Transaction', 'Debt'] } } })).toBe(0);
     });
 
+    it.each(lunchMessages)('solo el autor puede confirmar el concepto dudoso del audio «%s»', async (text) => {
+      const where = { orgId: organizationId };
+      const calls = interpret.mock.calls.length;
+      const messageId = await receive(text, true);
+      expect(interpretedSince(calls)).toEqual([text]);
+      const drafts = await db.assistantDraft.findMany({
+        where: { input: { ...where, messageId } },
+        include: { batch: true },
+      });
+      expect(drafts).toHaveLength(1);
+      const draft = drafts[0];
+      expect(draft).toMatchObject({
+        entryId: null,
+        state: 'DRAFT',
+        data: {
+          fields: { kind: 'EXPENSE', amount: '350', description: 'un almuerzo', category: 'comida' },
+          ambiguous: expect.arrayContaining(['description']),
+        },
+      });
+      const id = draft.batch.messageId!;
+      expect(sent.get(id)?.text).toContain('un almuerzo');
+      expect(sent.get(id)?.text).toContain('Importe · 350.00 MN');
+      expect(sent.get(id)?.text).toMatch(/⚠.*Concepto/);
+      const confirm = 'Confirmar concepto';
+      expect(buttons(id).some((b) => b.text.includes(confirm))).toBe(true);
+      await press(id, 'Editar 1');
+      await press(id, 'Cuenta');
+      await press(id, 'Caja');
+      // Con los demás campos completos, el concepto incierto sigue impidiendo el envío.
+      expect(sent.get(id)?.text).toMatch(/⚠.*Concepto/);
+      await press(id, 'Enviar selección');
+      expect(buttons(id).some((b) => b.text.includes('Confirmar envío'))).toBe(false);
+      await press(id, 'Volver al lote');
+
+      const peerTelegramId = randomInt(400_000_000, 800_000_000);
+      const peer = await db.user.create({
+        data: {
+          name: 'Otra persona autorizada',
+          email: randomUUID() + '@example.invalid',
+          telegramId: peerTelegramId,
+          memberships: { create: { ...where, role: 'ADMIN' } },
+        },
+      });
+      const current = () => db.assistantDraft.findUniqueOrThrow({ where: { id: draft.id } });
+      try {
+        const preference = await db.assistantPreference.findUniqueOrThrow({
+          where: { orgId_userId: { ...where, userId } },
+        });
+        await db.assistantPreference.create({
+          data: { ...where, userId: peer.id, consentAt: new Date(), consentScope: preference.consentScope },
+        });
+        const peerAccess = await app.get(Configuration).access({
+          chatId: BigInt(otherChatId), threadId, telegramId: BigInt(peerTelegramId),
+        });
+        expect(peerAccess?.consent).toBe(true);
+        const prior = await current();
+        await press(id, confirm, peerTelegramId);
+        expect(await current()).toEqual(prior);
+      } finally {
+        await db.user.delete({ where: { id: peer.id } });
+      }
+
+      await press(id, confirm);
+      expect(sent.get(id)?.text).toContain('Concepto confirmado en el borrador');
+      expect(sent.get(id)?.text).not.toMatch(/⚠.*Concepto/);
+      expect(buttons(id).some((b) => b.text.includes(confirm))).toBe(false);
+      expect(await current()).toMatchObject({
+        entryId: null,
+        state: 'DRAFT',
+        data: { fields: { description: 'un almuerzo' }, confirmed: expect.arrayContaining(['description']) },
+      });
+      expect(await db.transaction.count({ where })).toBe(0);
+      expect(await db.debt.count({ where })).toBe(0);
+      expect(await db.telegramOutbox.count({ where })).toBe(0);
+      expect(await db.auditLog.findMany({
+        where: { ...where, entityId: draft.batchId, action: 'ASSISTANT_CONFIRM_CONCEPT' },
+        select: { userId: true },
+      })).toEqual([{ userId }]);
+      await press(id, 'Enviar selección');
+      expect(await db.transaction.count({ where })).toBe(0);
+      await press(id, 'Confirmar envío');
+      expect(await db.transaction.findMany({ where })).toEqual([
+        expect.objectContaining({
+          status: 'PENDING', aiAssisted: true, aiOperationId: draft.id, type: 'EXPENSE',
+          accountId: localId, amount: 35000, description: 'un almuerzo',
+        }),
+      ]);
+      expect(interpretedSince(calls)).toEqual([text]);
+    });
+
+    it('ante un fallo de interpretación resuelve una consulta inequívoca localmente sin crear operaciones', async () => {
+      const where = { orgId: organizationId };
+      const category = await db.category.findFirstOrThrow({ where: { ...where, name: 'comida' } });
+      const original = await db.transaction.create({
+        data: {
+          ...where, accountId: localId, categoryId: category.id, createdBy: userId, date: new Date(),
+          type: 'EXPENSE', status: 'APPROVED', amount: 42000, description: 'Almuerzo',
+        },
+      });
+      const question = '¿Cuánto gasté en comida este mes?';
+      const calls = interpret.mock.calls.length;
+      const from = bot.send.mock.calls.length;
+      interpret.mockRejectedValueOnce(new ProviderFailure('UNAVAILABLE'));
+      await receive(question, true);
+      expect(interpretedSince(calls)).toEqual([question]);
+      expect(await db.assistantUsage.count({
+        where: { ...where, stage: 'interpret', error: 'UNAVAILABLE' },
+      })).toBe(1);
+      const replies = bot.send.mock.calls.slice(from);
+      expect(replies.filter(([to]) => to === BigInt(telegramId)).map(([, text]) => text))
+        .toEqual([expect.stringMatching(/420[.,]00/)]);
+      expect(replies.filter(([to]) => to === BigInt(otherChatId)).map(([, text]) => text).join(' '))
+        .not.toMatch(/420|almuerzo|comida/i);
+      expect(await db.transaction.findMany({ where })).toEqual([original]);
+      expect(await db.assistantDraft.count({ where: { batch: where } })).toBe(0);
+      expect(await db.telegramExpenseDraft.count({ where })).toBe(0);
+      expect(await db.debt.count({ where })).toBe(0);
+      expect(await db.telegramOutbox.count({ where })).toBe(0);
+    });
+
+    it('una respuesta al campo común propone cambios solo en los borradores seleccionados', async () => {
+      const where = { orgId: organizationId };
+      const source = await receive('200 comida y 75 gym y 40 agua');
+      const batch = await db.assistantBatch.findFirstOrThrow({
+        where: { ...where, drafts: { some: { input: { messageId: source } } } },
+        include: { drafts: { orderBy: { position: 'asc' } } },
+      });
+      const id = batch.messageId!;
+      await press(id, '✓ 2');
+      await press(id, 'Cuenta común');
+      const text = 'En Caja';
+      interpret.mockResolvedValueOnce({
+        result: parseMessagePlan({
+          intent: 'ANSWER', reads: [], operations: [{
+            target: 0, kind: '', debtType: '', facts: [{ field: 'account', quote: 'Caja', ambiguous: false }],
+          }],
+        }, text),
+        input: 20, output: 10,
+      });
+      await post({ update_id: ++updateId, message: {
+        ...topic, message_id: ++message, reply_to_message: { message_id: id }, text,
+      } });
+      await flush();
+      const updated = await db.assistantBatch.findUniqueOrThrow({ where: { id: batch.id } });
+      expect(updated.screen).toMatchObject({
+        name: 'preview',
+        changes: [0, 2].map((n) => ({ id: batch.drafts[n].id, patch: { fields: { account: 'Caja' } } })),
+      });
+      expect(await db.assistantDraft.count({ where: { batch: where } })).toBe(3);
+      expect(await db.transaction.count({ where })).toBe(0);
+    });
+
+    it('una orden de alerta mezclada con un registro pide separarlos sin ejecutar ninguno', async () => {
+      const where = { orgId: organizationId };
+      const prior = interpret.mock.calls.length;
+      await receive('Avísame de vencimientos y registra 500 comida', true);
+      expect(bot.send.mock.calls.at(-1)?.[1]).toContain('mensaje separado');
+      expect(interpret).toHaveBeenCalledTimes(prior);
+      expect(await db.assistantAlert.count({ where })).toBe(0);
+      expect(await db.assistantDraft.count({ where: { batch: where } })).toBe(0);
+    });
+
     it('infiere solo la moneda, exige elegir cuenta e invalida el botón al cambiar /cuenta antes de enviar', async () => {
       const where = { orgId: organizationId };
       await db.organization.update({ where: { id: organizationId }, data: { defaultAccountId: usdId } });
@@ -831,16 +1049,6 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
         where: { input: { ...where, messageId } }, include: { batch: true },
       });
       const id = draft.batch.messageId!;
-      const buttons = (target: number) => sent.get(target)?.options.buttons?.flat() ?? [];
-      const press = async (target: number, label: string) => {
-        const data = buttons(target).find((button) => button.text.includes(label))?.callback_data;
-        if (!data) throw new Error('Botón ausente ' + label + ' en ' + JSON.stringify(sent.get(target)));
-        await post({
-          update_id: ++updateId,
-          callback_query: { id: String(updateId), from: base.from, data, message: { ...topic, message_id: target } },
-        });
-        await flush();
-      };
       expect(sent.get(id)?.text).toContain('435.00 USD');
       expect(sent.get(id)?.text).toMatch(/⚠.*Cuenta/);
       await press(id, 'Enviar selección');
@@ -878,13 +1086,32 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     });
   });
 
-  it('audio mixto separa una consulta privada y un borrador. Revalida al revocar', async () => {
-    transcribe.mockResolvedValueOnce('Registra 3000 gym Caja y dime cuánto gasté en agua este mes');
+  it('recupera un audio mixto tras un fallo de Telegram sin repetir IA ni duplicar el borrador. Revalida al revocar', async () => {
+    const calls = interpret.mock.calls.length;
+    const speech = transcribe.mock.calls.length;
+    const text = 'Registra 3000 gym Caja y dime cuánto gasté en agua este mes';
+    transcribe.mockResolvedValueOnce(text);
     const update = audio();
+    const key = { chatId: BigInt(chatId), messageId: update.message.message_id };
+    bot.send.mockRejectedValueOnce(new TelegramError(503));
+    await expect(app.get(AssistantService).handleUpdate(update)).rejects.toThrow(TelegramError);
+    const waiting = await db.assistantInput.findFirstOrThrow({ where: key });
+    expect(waiting.state).toBe('EXTRACTED');
+    expect(waiting.extraction).toBeTruthy();
+    expect(JSON.stringify(waiting.extraction)).not.toContain('"gym"');
+    expect(await db.assistantDraft.count({ where: { inputId: waiting.id } })).toBe(0);
     await app.get(AssistantService).handleUpdate(update);
+    const delivered = bot.send.mock.calls.length;
+    await app.get(AssistantService).handleUpdate(update);
+    expect(bot.send).toHaveBeenCalledTimes(delivered);
+    expect(transcribe).toHaveBeenCalledTimes(speech + 1);
+    expect(await db.assistantDraft.count({ where: { inputId: waiting.id } })).toBe(1);
+    expect(await db.assistantInput.findUnique({ where: { id: waiting.id } })).toMatchObject({
+      state: 'DONE', extraction: null,
+    });
     const privates = [...sent.values()].filter((m) => m.chat === BigInt(telegramId));
     expect(privates.at(-1)?.text).toMatch(/700[.,]00/);
-    expect(interpret.mock.calls.at(-1)?.[1]).toBe('Registra 3000 gym Caja');
+    expect(interpretedSince(calls)).toEqual([text]);
     const form = await db.assistantDraft.findFirstOrThrow({
       where: { input: { chatId: BigInt(chatId), messageId: update.message.message_id } },
       include: { batch: true },

@@ -52,6 +52,30 @@ export function looksLikeRequest(text: string) {
     /^\/(?:alertas?|informe|recordatorio|opinion|mejoras)\b/.test(t)
   );
 }
+
+// Solo se admiten instrucciones locales a partir del mensaje original. Un fragmento
+// seleccionado por el proveedor no puede crear alertas, dar opiniones ni aprobar.
+export function localInstruction(text: string) {
+  return /^(?:\/(?:alertas?|opinion|informe|recordatorio)\b|avisame\b|alertame\b|recuerdame\b|cada (?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|dia|semana|mes)\b|programa (?:un |una )?(?:alerta|informe|resumen)\b|(?:pausa|desactiva|activa|reanuda|elimina|cancela|edita) (?:la )?alerta\b|(?:mis |ver )?alertas$)/.test(normalize(text));
+}
+
+// Una instrucción de configuración debe llegar sola. No autorizarla desde una
+// cita del modelo ni consumir como parte de la alerta el registro que la sigue.
+export function mixedInstruction(text: string) {
+  const parts = normalize(text).split(/(?:[.!?;]\s*|,\s+|\s+(?:y|ademas|tambien)\s+)/).filter(Boolean);
+  if (parts.length < 2) return false;
+  const local = localInstruction(text);
+  return parts.slice(1).some((part) =>
+    localInstruction(part) || (local && /^(?:¿|(?:registra|reporta|anota|agrega|apunta|guarda)(?:lo|la|me)?\b|(?:dime|consulta|simula|compara|analiza|revisa)\b)/.test(part)),
+  );
+}
+
+export function readFallback(text: string) {
+  const { reads, writes } = splitIntents(text);
+  if (writes || !reads.length || reads.length > 6 || reads.some(localInstruction)) return;
+  if (/\b(?:reporta|anota|registra|agrega|apunta|guarda)(?:lo|la|me)?\b/.test(normalize(text))) return;
+  return reads;
+}
 const boundary = /(?:[,.!]\s*(?:y\s+)?|\s+(?:y|adem[aá]s|tambi[eé]n)\s+)(?:tambi[eé]n\s+)?(?=¿?(?:dime|cu[aá]nt[oa]s?|c[oó]mo|registra(?:me)?|an[oó]ta(?:me)?|ap[uú]nta(?:me)?|agrega|av[ií]same|recu[eé]rdame|compara|muestra|simula|consulta)\b|¿)|\s+y\s+(?=(?:revisa|analiza)\b)|[;\n]+|\s+(?=¿)|(?<=\?)\s+(?:y\s+)?/giu;
 
 function purchaseTopic(prefix: string, next: string) {
@@ -150,7 +174,7 @@ export class Orchestrator {
     await this.client.send(a.chatId, notice, { threadId: a.threadId });
   }
 
-  async answer(a: Access, input: AssistantInput, reads: string[]) {
+  async answer(a: Access, input: AssistantInput, reads: string[], local = false) {
     if (!reads.length) return;
     const answers: string[] = [];
     if (reads.length > 6) {
@@ -173,19 +197,19 @@ export class Orchestrator {
         '/opinion incorrecto': 'NEGATIVE',
         '/opinion falso positivo': 'FALSE_POSITIVE',
       };
-      if (Object.hasOwn(feedback, text)) {
+      if (local && Object.hasOwn(feedback, text)) {
         await this.insights.record(access, inputId, 'feedback', feedback[text]);
         answers.push('Gracias. Registré la valoración sin guardar el texto del informe.');
         continue;
       }
       const tools: Tool[] = [
-        { kind: 'alert', run: (ctx, q) => this.alerts.handle(ctx, q) },
         { kind: 'inspection', run: (ctx, q) => this.inspections.inspect(ctx, q) },
         {
           kind: /simula|si |pasaria|quedaria|podria/.test(text) ? 'simulation' : 'query',
           run: (ctx, q) => this.queries.ask(ctx, q, { directInput: input.id }),
         },
       ];
+      if (local) tools.unshift({ kind: 'alert', run: (ctx, q) => this.alerts.handle(ctx, q) });
       let response: string | null = null;
       for (const tool of tools) {
         try {

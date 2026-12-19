@@ -17,7 +17,7 @@ const language: Model = {
 const backup = { ...voice, id: 'otra-voz', url: 'http://localhost:8080/audio' };
 const input = { id: 'i', orgId: 'org', userId: 'u', chatId: 5n, threadId: 1 } as AssistantInput;
 const audio = Buffer.from('OggS' + 'x'.repeat(100));
-const output = { intent: 'AMBIGUOUS' as const, operations: [] };
+const output = { intent: 'AMBIGUOUS' as const, operations: [], reads: [] };
 const response = (content: unknown) => new Response(JSON.stringify({
   choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(content) } }],
   usage: { prompt_tokens: 100, completion_tokens: 20 },
@@ -92,8 +92,34 @@ describe('Proveedores sin tráfico de red real', () => {
     expect(body.messages[0].content).not.toContain(text);
     expect(JSON.parse(body.messages[1].content)).toEqual({ text, context: 'nota adicional' });
     expect(body.tools).toBeUndefined();
-    expect(body.response_format.json_schema).toMatchObject({ strict: true, schema: { additionalProperties: false } });
+    expect(body.response_format.json_schema).toMatchObject({
+      name: 'eco_intents_v2', strict: true,
+      schema: { additionalProperties: false, required: expect.arrayContaining(['intent', 'reads', 'operations']) },
+    });
     expect(JSON.stringify(body)).not.toContain('qa-secret');
+  });
+
+  it('mantiene las instrucciones finales junto a los datos y separa una lectura en la misma petición', async () => {
+    const question = '¿Cuánto gasté ayer?';
+    const text = 'Tengo una diferencia de 410 pesos. Creo que pagué transporte. Apúntalo en Viajes. ' + question;
+    const request = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({
+      intent: 'NEW', reads: [question], operations: [{
+        target: 0, kind: 'EXPENSE', debtType: '', facts: [
+          { field: 'amount', quote: '410', ambiguous: false },
+          { field: 'currency', quote: 'pesos', ambiguous: false },
+          { field: 'description', quote: 'transporte', ambiguous: true },
+          { field: 'category', quote: 'Viajes', ambiguous: false },
+        ],
+      }],
+    }));
+    const { result } = await new CompatibleProvider().interpret(language, text, 'Sin formulario');
+    expect(request).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(request.mock.calls[0][1]?.body));
+    expect(JSON.parse(body.messages[1].content).text).toBe(text);
+    expect(result.reads).toEqual([question]);
+    expect(result.operations[0].operation).toMatchObject({
+      fields: { amount: '410', description: 'transporte', category: 'Viajes' }, ambiguous: ['description'],
+    });
   });
 
   it('rechaza cargas demasiado largas, bloques de herramienta, respuestas truncadas y campos inyectados', async () => {

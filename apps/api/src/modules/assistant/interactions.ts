@@ -3,7 +3,7 @@ import { TelegramCallback } from '../telegram/telegram-update';
 import { TelegramClient } from '../telegram/telegram.client';
 import { Access, aliases, valid } from './configuration';
 import { Batches, canCombine, changesFor } from './batches';
-import { isDraft, isSelected, Screen, visible } from './forms';
+import { canConfirmConcept, conceptPrefix, isDraft, isSelected, Screen, visible } from './forms';
 import { emptyOperation, mergeFields, normalize } from './operations';
 import { Insights } from './insights';
 import { operationOf } from './capabilities';
@@ -17,9 +17,15 @@ export class Interactions {
   ) {}
   async click(a: Access, cq: TelegramCallback) {
     const store = this.batches;
+    if (!a.consent || BigInt(cq.from.id) !== a.telegramId || BigInt(cq.message.chat.id) !== a.chatId ||
+        (cq.message.message_thread_id ?? 0) !== a.threadId) {
+      return this.client.answerCallback(cq.id, 'Este formulario no está disponible.');
+    }
     const b = await store.load(a, { messageId: cq.message.message_id });
     if (!b) return this.client.answerCallback(cq.id, 'Formulario ajeno, cerrado o caducado.');
     if (b.drafts.some((d) => d.state === 'SENDING')) {
+      // Un botón antiguo de concepto nunca reanuda la entrega de otro movimiento.
+      if (cq.data.startsWith(conceptPrefix)) return this.client.answerCallback(cq.id, 'El lote ya está en envío.');
       await this.client.answerCallback(cq.id, 'Recuperando el envío.');
       await store.deliver(a, b.id);
       return store.refresh(a, b.id);
@@ -79,6 +85,21 @@ export class Interactions {
           });
         });
         break;
+      case 'confirmConcept': {
+        valid(b.state === 'ACTIVE' && (!screen.name || screen.name === 'summary') && !screen.changes?.length);
+        valid(row && isDraft(row) && !row.draft.entryId && row.draft.id === value && canConfirmConcept(row.r));
+        const next = structuredClone(operationOf(row.draft.data));
+        valid(next.fields.description === row.r.display.description && next.ambiguous.includes('description'));
+        next.ambiguous = next.ambiguous.filter((f) => f !== 'description');
+        next.confirmed.push('description');
+        await store.db.$transaction(async (tx) => {
+          await store.advance(tx, a, b, {
+            name: 'summary', page: screen.page, notice: 'Concepto confirmado en el borrador. Importe sin cambios.',
+          }, 'CONFIRM_CONCEPT');
+          await store.setData(tx, a, b, row.draft.id, next);
+        });
+        break;
+      }
       case 'pick':
       case 'clear': {
         valid(field && targets.length && targets.every(isDraft));

@@ -5,21 +5,40 @@ import { TelegramClient, TelegramError } from '../telegram/telegram.client';
 import { seal, unseal } from '../telegram/telegram-crypto';
 import { TelegramMessage, TelegramUpdate, telegramReplyId, updateActor } from '../telegram/telegram-update';
 import { telegramAddressing, telegramCommand } from '../telegram/telegram-addressing';
-import { Batches, changesFor } from './batches';
+import { Batches, changesFor, noLongerAvailable } from './batches';
 import { Access, Configuration, object, ready, scope, valid } from './configuration';
 import { Batch, Screen, visible } from './forms';
 import { ReviewService } from './review.service';
 import { Interactions } from './interactions';
 import { AssistantAI, ProviderFailure } from './providers';
-import { Interpretation, calendar, emptyOperation, mergeFields } from './operations';
-import { Orchestrator, formValue, looksLikeRequest, registrationRequest, splitIntents } from './orchestrator';
+import { Interpretation, Operation, calendar, cents, emptyOperation, mergeFields } from './operations';
+import { Orchestrator, localInstruction, looksLikeRequest, mixedInstruction, readFallback, registrationRequest } from './orchestrator';
 import { Documents } from './documents';
 import { Insights } from './insights';
 
 const commandPattern = /^\/(\w+)(?:@(\w+))?(?:\s+|$)/;
 const classic = ['start', 'conectar', 'desconectar', 'cuenta', 'balance', 'deudas', 'resumen', 'clasico'];
-const secrets = /(?:^|\s)(?:[A-Za-z0-9_-]{32}|\d{6}:[\w-]{20,}|sk-[\w-]{16,})(?:$|\s)/;
+const secrets = /(?<![\w-])(?:[a-zA-Z0-9_-]{32}(?![\w-])|\d{6,18}:[\w-]{20,}|sk-[\w-]{16,})/;
 const generic = 'Revisa los datos o responde al formulario adecuado. No se ha registrado ningún movimiento.';
+
+type SavedPlan = Interpretation & { form?: { id: string; version: number } };
+
+function exactFieldValue(screen: Screen, text: string, at: Date) {
+  if (screen.name !== 'field' || !screen.field || text.length > 180) return false;
+  if (screen.field === 'amount' || screen.field === 'toAmount') return !!cents(text);
+  if (screen.field === 'date' || screen.field === 'dueDate') return !!calendar(text, at);
+  return false;
+}
+
+function fieldChanges(b: Batch, screen: Screen, patch: Operation) {
+  const changes = b.drafts.filter(visible).flatMap((draft, n) =>
+    draft.state === 'DRAFT' && (screen.index === -1 ? draft.selected : screen.index === n)
+      ? [{ id: draft.id, patch }]
+      : [],
+  );
+  valid(changes.length);
+  return changes;
+}
 
 @Injectable()
 export class AssistantService {
@@ -260,8 +279,7 @@ export class AssistantService {
         await send('Envía un audio o /ia seguido de tu mensaje. Para importar un archivo usa el pie /importar.');
         return true;
       }
-      const invoked = command === 'ia' || registration || (!batch && (direct || addressed || !!a.dedicated));
-      await this.process(a, msg, text, invoked, batch ?? undefined);
+      await this.process(a, msg, text, command, batch ?? undefined);
     } catch (error) {
       if (error instanceof ForbiddenException) return true;
       if (!(error instanceof HttpException)) throw error;
@@ -270,7 +288,7 @@ export class AssistantService {
     return true;
   }
 
-  private async process(a: Access, msg: TelegramMessage, raw: string, invoked: boolean, b?: Batch) {
+  private async process(a: Access, msg: TelegramMessage, raw: string, command: string, b?: Batch) {
     const db = this.config.db;
     const audio = msg.voice ?? msg.audio;
     const doc = msg.document ?? msg.photo?.at(-1);
@@ -310,7 +328,8 @@ export class AssistantService {
     };
     try {
       let text = raw;
-      let data = input.extraction ? (unseal(input.extraction) as Interpretation) : undefined;
+      let data = input.extraction ? (unseal(input.extraction) as SavedPlan) : undefined;
+      if (data?.form && (data.form.id !== b?.id || data.form.version !== b?.version)) throw noLongerAvailable();
       if (!data) {
         if (doc) data = await this.documents.extract(a, input, doc);
         else {
@@ -336,56 +355,72 @@ export class AssistantService {
             }
           }
           const screen = (b?.screen ?? {}) as Screen;
-          const standalone = invoked || registrationRequest(text);
-          const value = !!b && !standalone && formValue(text);
-          if (b && screen.name === 'field' && screen.field && !standalone && (value || !looksLikeRequest(text))) {
+          if (secrets.test(text)) throw new BadRequestException();
+          if (b && screen.field && command !== 'ia' && exactFieldValue(screen, text, at)) {
             valid(text.trim() && text.length <= 180 && !/[\x00-\x1f]/.test(text));
             const op = emptyOperation();
             const f = screen.field;
             op.fields[f] = f === 'date' || f === 'dueDate' ? (calendar(text, at) ?? text) : text;
-            // Los nombres escritos se resuelven por catálogo, nunca como ids suministrados en el mensaje.
-            const changes = b.drafts
-              .filter(visible)
-              .flatMap((draft, n) =>
-                draft.state === 'DRAFT' && (screen.index === -1 ? draft.selected : screen.index === n)
-                  ? [{ id: draft.id, patch: op }]
-                  : [],
-              );
-            valid(changes.length);
+            const changes = fieldChanges(b, screen, op);
             await this.config.recheck(a);
             await this.batches.preview(a, b, changes, input);
             return this.batches.refresh(a, b.id);
           }
-          const { reads, writes } = value ? { reads: [], writes: text } : splitIntents(text);
-          const writeIntent = standalone || !!b || !!audio || registrationRequest(writes);
-          if (reads.length && input.state !== 'ANSWERED') {
-            await this.orchestrator.answer(a, input, reads);
-            await db.assistantInput.update({
-              where: { id: input.id },
-              data: { state: writes && writeIntent ? 'ANSWERED' : 'DONE' },
-            });
-          }
-          if (!writes || !writeIntent) {
-            if (!reads.length) await db.assistantInput.update({ where: { id: input.id }, data: { state: 'DONE' } });
+          valid(text.trim() && text.length <= 6000);
+          if (mixedInstruction(text)) {
+            await notify('Envía la alerta, el recordatorio o la valoración en un mensaje separado. No hice cambios.');
+            await db.assistantInput.update({ where: { id: input.id }, data: { state: 'DONE', extraction: null } });
             return;
           }
-          valid(writes.length <= 6000);
+          if ((command && command !== 'ia') || localInstruction(text)) {
+            await this.orchestrator.answer(a, input, [text], true);
+            await db.assistantInput.update({ where: { id: input.id }, data: { state: 'DONE', extraction: null } });
+            return;
+          }
+          // El proveedor recibe el turno y metadatos de pantalla. No se adjuntan el
+          // historial financiero, los catálogos ni los resultados de consultas de Eco.
           const context = b
-            ? 'Formulario. Modo ' + (screen.name ?? 'summary') + ', ' + b.drafts.length + ' operaciones.'
+            ? JSON.stringify({
+                mode: screen.name ?? 'summary',
+                operations: b.drafts.filter(visible).length,
+                field: screen.field,
+                target: screen.index === undefined ? undefined : screen.index + 1,
+              })
             : 'Sin formulario';
-          data = await this.ai.interpret(a, input, writes, context);
+          try {
+            data = await this.ai.interpret(a, input, text, context);
+          } catch (error) {
+            if (!(error instanceof ProviderFailure) || error.code === 'DENIED') throw error;
+            const reads = readFallback(text);
+            if (!reads) throw error;
+            data = { intent: 'READ', reads, operations: [] };
+          }
         }
         await this.config.recheck(a);
+        if (b) data.form = { id: b.id, version: b.version };
+        // Los envíos mixtos de la versión anterior ya entregaron sus consultas.
+        if (input.state === 'ANSWERED') data.reads = [];
         await db.assistantInput.update({
           where: { id: input.id },
           data: { extraction: seal(data), state: 'EXTRACTED' },
         });
       }
       await this.config.recheck(a);
+      if (data.reads?.length) {
+        await this.orchestrator.answer(a, input, data.reads);
+        const done = !data.operations.length;
+        data.reads = [];
+        await db.assistantInput.update({
+          where: { id: input.id },
+          data: { state: done ? 'DONE' : 'ANSWERED', extraction: done ? null : seal(data) },
+        });
+        if (done) return;
+        await this.config.recheck(a);
+      }
       if (!data.operations.length) {
         await db.assistantInput.update({ where: { id: input.id }, data: { state: 'DONE', extraction: null } });
         await this.insights.record(a, input.id, 'extract', 'UNRESOLVED');
-        return notify('No identifiqué una operación. Prueba con el importe, el concepto y la cuenta.');
+        return notify('¿Quieres consultar un movimiento o proponer un gasto? Indica el concepto y, si vas a registrarlo, el importe.');
       }
       await this.insights.record(a, input.id, 'extract', 'EXTRACTED', Date.now() - start);
       const screen = b?.screen as Screen | undefined;
@@ -396,7 +431,14 @@ export class AssistantService {
           ...p,
           operation: mergeFields(emptyOperation(), p.operation, at),
         }));
-        const changes = changesFor(b, patches, screen?.name === 'edit' ? screen.index : undefined);
+        // Solo extender a la selección una respuesta inequívoca al campo común solicitado.
+        const first = patches[0];
+        const fieldAnswer = screen?.name === 'field' && screen.field && data.intent === 'ANSWER' &&
+          patches.length === 1 && !first.target && !first.operation.ambiguous.length &&
+          Object.keys(first.operation.fields).length === 1 && first.operation.fields[screen.field];
+        const changes = fieldAnswer
+          ? fieldChanges(b, screen, first.operation)
+          : changesFor(b, patches, screen?.name === 'edit' || screen?.name === 'field' ? screen.index : undefined);
         if (changes) {
           await this.batches.preview(a, b, changes, input);
           batchId = b.id;

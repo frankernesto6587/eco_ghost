@@ -1,7 +1,9 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Drawer, Form, InputNumber, TreeSelect, DatePicker, Input, Button, Switch, Space } from 'antd';
-import dayjs from 'dayjs';
+import { Drawer, Form, TreeSelect, DatePicker, Input, Button, Switch, Space } from 'antd';
+import dayjs, { type Dayjs } from 'dayjs';
+import { AmountField } from '@/components/common/CalculationInput';
+import { amountInCents, type NumberDraft } from '@/lib/calculation';
 import type { Budget } from '@ecoghost/shared';
 import { categoriesFor, flattenCategories } from '@/lib/categoryTree';
 import type { Category } from '@/services/categories.service';
@@ -27,6 +29,15 @@ interface Props {
   isMobile?: boolean;
 }
 
+interface BudgetDraft {
+  categoryId: string | null;
+  amount: NumberDraft;
+  startMonth: Dayjs;
+  endMonth: Dayjs | null;
+  repeats: boolean;
+  notes?: string;
+}
+
 export function BudgetDrawer({
   open,
   onClose,
@@ -39,7 +50,7 @@ export function BudgetDrawer({
   isMobile,
 }: Props) {
   const { t } = useTranslation();
-  const [form] = Form.useForm();
+  const [form] = Form.useForm<BudgetDraft>();
 
   useEffect(() => {
     if (!open) return;
@@ -65,10 +76,10 @@ export function BudgetDrawer({
     }
   }, [open, editing, defaultMonth, form]);
 
-  const handleFinish = (values: any) => {
+  const handleFinish = (values: BudgetDraft) => {
     onSubmit({
       categoryId: values.categoryId ?? null,
-      amount: Math.round(Number(values.amount) * 100),
+      amount: amountInCents(values.amount),
       startMonth: dayjs(values.startMonth).format('YYYY-MM'),
       // "Se repite" = ventana abierta. Sin cron ni filas por mes: la regla
       // simplemente no tiene fin.
@@ -104,13 +115,8 @@ export function BudgetDrawer({
           />
         </Form.Item>
 
-        <Form.Item
-          name="amount"
-          label={`${t('budgets.limit')} (${currency})`}
-          rules={[{ required: true, message: t('budgets.limitRequired') }]}
-        >
-          <InputNumber style={{ width: '100%' }} min={1} step={100} />
-        </Form.Item>
+        <AmountField name="amount" label={`${t('budgets.limit')} (${currency})`}
+          limits={{ min: 1 }} requiredMessage={t('budgets.limitRequired')} />
 
         <Form.Item
           name="startMonth"

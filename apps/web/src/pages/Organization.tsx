@@ -9,7 +9,6 @@ import {
   Spin,
   Avatar,
   Checkbox,
-  InputNumber,
   Switch,
 } from 'antd';
 import {
@@ -30,6 +29,8 @@ import type { CreateOrganizationDto } from '@/services/organizations.service';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useAuthStore } from '@/store/auth.store';
 import { formatDate } from '@/lib/formatters';
+import { calculate, formatScaled, type NumberDraft } from '@/lib/calculation';
+import { CalculationInput } from '@/components/common/CalculationInput';
 import { valuationService } from '@/services/valuation.service';
 import { useValuationStatus } from '@/hooks/useValuation';
 import css from './Organization.module.css';
@@ -53,6 +54,20 @@ interface Member {
   /** Solo contadores: lo suyo entra aprobado, hasta los topes por moneda (centavos) */
   autoApprove?: boolean;
   autoApproveLimits?: Record<string, number> | null;
+}
+
+const capLimits = { max: Number.MAX_SAFE_INTEGER / 100 };
+
+/** Solo un campo vacío elimina el tope. Un cálculo inválido nunca activa la aprobación sin límite. */
+function approvalCaps(drafts: Record<string, NumberDraft>) {
+  const caps: Record<string, number> = {};
+  for (const [code, value] of Object.entries(drafts)) {
+    const result = calculate(value, capLimits);
+    if (result.status === 'empty') continue;
+    if (result.status !== 'valid') return null;
+    caps[code] = result.scaled;
+  }
+  return caps;
 }
 
 /** "Sí, hasta 50 USD · 20 000 MN" / "Sí, sin tope" / "No". */
@@ -126,7 +141,8 @@ export default function OrganizationPage() {
   // Autoconfirmar: miembro en edicion, interruptor y topes (en unidades, no centavos)
   const [approvalMember, setApprovalMember] = useState<Member | null>(null);
   const [approvalOn, setApprovalOn] = useState(false);
-  const [approvalLimits, setApprovalLimits] = useState<Record<string, number | null>>({});
+  const [approvalLimits, setApprovalLimits] = useState<Record<string, NumberDraft>>({});
+  const caps = approvalCaps(approvalLimits);
 
   const orgId = currentOrg?.id ?? '';
 
@@ -190,16 +206,12 @@ export default function OrganizationPage() {
   const openApproval = (m: Member) => {
     setApprovalMember(m);
     setApprovalOn(!!m.autoApprove);
-    setApprovalLimits(Object.fromEntries(Object.entries(m.autoApproveLimits ?? {}).map(([k, v]) => [k, v / 100])));
+    setApprovalLimits(Object.fromEntries(Object.entries(m.autoApproveLimits ?? {}).map(([k, v]) => [k, formatScaled(v, 2, false)])));
   };
 
   const saveApproval = () => {
-    if (!approvalMember) return;
-    const limits = Object.fromEntries(
-      Object.entries(approvalLimits)
-        .filter(([, v]) => typeof v === 'number' && v > 0)
-        .map(([k, v]) => [k, Math.round((v as number) * 100)]),
-    );
+    if (!approvalMember || (approvalOn && !caps)) return;
+    const limits = caps ?? approvalMember.autoApproveLimits ?? {};
     approvalMutation.mutate({
       memberId: approvalMember.id,
       autoApprove: approvalOn,
@@ -667,6 +679,7 @@ export default function OrganizationPage() {
         title={`Autoconfirmar · ${approvalMember?.user.name ?? ''}`}
         onCancel={() => setApprovalMember(null)}
         onOk={saveApproval}
+        okButtonProps={{ disabled: approvalOn && !caps }}
         okText="Guardar"
         cancelText="Cancelar"
         confirmLoading={approvalMutation.isPending}
@@ -683,16 +696,16 @@ export default function OrganizationPage() {
             </p>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 10 }}>
               {CURRENCIES.map((c) => (
-                <label key={c.code} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--eco-fg2)' }}>
-                  Hasta ({c.code})
-                  <InputNumber
-                    min={0}
-                    style={{ width: '100%' }}
+                <div key={c.code} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--eco-fg2)' }}>
+                  <label htmlFor={`limit-${c.code}`}>Hasta ({c.code})</label>
+                  <CalculationInput
+                    id={`limit-${c.code}`} label={`Hasta (${c.code})`}
+                    optional limits={capLimits}
                     placeholder="—"
-                    value={approvalLimits[c.code] ?? null}
+                    value={approvalLimits[c.code]}
                     onChange={(v) => setApprovalLimits((prev) => ({ ...prev, [c.code]: v }))}
                   />
-                </label>
+                </div>
               ))}
             </div>
           </>

@@ -66,7 +66,8 @@
 @media (max-width: 450px) {
   .tabs { display: grid; grid-template-columns: 1fr 1fr; }
   .tabs button { min-height: 40px; }
-  .split { grid-template-columns: 1fr 1.2fr; }
+  .split { grid-template-columns: minmax(0, 1fr) 140px; }
+  .split :global(.ant-picker) { min-height: 46px; }
   .footer :global(.ant-btn) { flex: 1; padding-inline: 8px; }
 }
 @media (max-width: 359px) {

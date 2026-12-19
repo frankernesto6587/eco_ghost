@@ -2,6 +2,7 @@ import { Button, Form, type FormInstance } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import dayjs, { type Dayjs } from 'dayjs';
 import { valuationService } from '@/services/valuation.service';
+import { calculate } from '@/lib/calculation';
 import { useAuthStore } from '@/store/auth.store';
 
 const num = (v: number) => new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 }).format(v);
@@ -19,8 +20,8 @@ export function ExchangeRateHint({ form, accounts }: { form: FormInstance; accou
   const toId: string | undefined = Form.useWatch('toAccountId', form);
   const from = accounts.find((a) => a.id === fromId)?.currency;
   const to = accounts.find((a) => a.id === toId)?.currency;
-  const amount: number | null | undefined = Form.useWatch('amount', form);
-  const toAmount: number | null | undefined = Form.useWatch('toAmount', form);
+  const amount = calculate(Form.useWatch('amount', form)).value;
+  const toAmount = calculate(Form.useWatch('toAmount', form)).value;
   const date: Dayjs | undefined = Form.useWatch('date', form);
   const day = date?.format('YYYY-MM-DD');
   const ready = !!from && !!to && from !== to && !!day;
@@ -39,7 +40,7 @@ export function ExchangeRateHint({ form, accounts }: { form: FormInstance; accou
   const rb = rateOf(to);
   const mnA = from === 'MN' ? 1 : ra?.value;
   const mnB = to === 'MN' ? 1 : rb?.value;
-  const style = { margin: '-12px 0 16px', fontSize: 12, color: 'var(--eco-fg3)', display: 'flex', flexWrap: 'wrap' as const, gap: '2px 8px', alignItems: 'center' };
+  const style = { marginBottom: 16, fontSize: 12, color: 'var(--eco-fg3)', display: 'flex', flexWrap: 'wrap' as const, gap: '2px 8px', alignItems: 'center' };
   if (!mnA || !mnB) {
     return <div style={style}>elTOQUE no tiene tasa de {from === 'MN' ? to : from} para ese día ni el mes anterior.</div>;
   }

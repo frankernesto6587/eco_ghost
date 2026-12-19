@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { App, Button, Checkbox, DatePicker, Drawer, Form, Input, InputNumber, Select, TreeSelect } from 'antd';
+import { App, Button, Checkbox, DatePicker, Drawer, Form, Input, Select, TreeSelect } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs, { type Dayjs } from 'dayjs';
 import type { DashboardTransaction } from '@ecoghost/shared';
@@ -9,34 +9,30 @@ import { accountsService } from '@/services/accounts.service';
 import { categoriesService } from '@/services/categories.service';
 import { transactionsService, type CreateTransactionDto } from '@/services/transactions.service';
 import { categoriesFor, flattenCategories } from '@/lib/categoryTree';
-import { normalizeAmountInput } from '@/lib/formatters';
+import { amountInCents, type NumberDraft } from '@/lib/calculation';
+import { transactionAmount } from '@/lib/amountNote';
+import { AmountField } from '@/components/common/CalculationInput';
 import { invalidateMoneyQueries } from '@/lib/invalidateMoney';
 import { isPair, legs, typeOptions } from '@/lib/movements';
 import { ExchangeRateHint } from './ExchangeRateHint';
+import { TransactionAmountField } from './TransactionAmountField';
 import css from './TransactionDrawer.module.css';
 
-interface Values extends Omit<CreateTransactionDto, 'date'> { date: Dayjs }
+interface Values extends Omit<CreateTransactionDto, 'date' | 'amount' | 'toAmount'> {
+  date: Dayjs;
+  amount: NumberDraft;
+  toAmount?: NumberDraft;
+}
 
 function initialValues(tx?: DashboardTransaction): Partial<Values> {
   if (!tx) return { date: dayjs(), type: 'EXPENSE' };
   const { origin, destination } = legs(tx);
   return {
     type: tx.type, description: tx.description, date: dayjs(tx.date), notes: tx.notes ?? undefined,
-    accountId: origin.accountId, amount: origin.amount / 100, categoryId: tx.categoryId ?? undefined,
+    accountId: origin.accountId, amount: transactionAmount(origin.amount, tx.notes), categoryId: tx.categoryId ?? undefined,
     toAccountId: destination?.accountId, toAmount: destination ? destination.amount / 100 : undefined,
   };
 }
-
-const requiredAmount = [
-  { required: true, message: 'Indica el importe' },
-  { type: 'number' as const, min: 0.01, message: 'El importe debe ser mayor que cero' },
-  { type: 'number' as const, max: 21_474_836.47, message: 'El importe máximo es 21,474,836.47' },
-];
-
-const moneyInput = {
-  style: { width: '100%' }, inputMode: 'decimal', placeholder: '0.00',
-  step: 0.01, precision: 2, parser: normalizeAmountInput,
-} as const;
 
 export function TransactionEditor({ tx, onClose }: { tx?: DashboardTransaction; onClose: () => void }) {
   const mobile = useIsMobile();
@@ -63,11 +59,11 @@ export function TransactionEditor({ tx, onClose }: { tx?: DashboardTransaction; 
     mutationFn: (v: Values) => {
       const dto: CreateTransactionDto = {
         date: v.date.toISOString(), type: v.type,
-        description: v.description.trim(), amount: Math.round(v.amount * 100),
+        description: v.description.trim(), amount: amountInCents(v.amount),
         notes: v.notes?.trim() || (tx ? '' : undefined),
         accountId: v.accountId,
         ...(pair ? { toAccountId: v.toAccountId } : { categoryId: v.categoryId ?? (tx ? null : undefined) }),
-        ...(v.type === 'EXCHANGE' && v.toAmount && { toAmount: Math.round(v.toAmount * 100) }),
+        ...(v.type === 'EXCHANGE' && v.toAmount != null && { toAmount: amountInCents(v.toAmount) }),
       };
       return tx ? transactionsService.update(legs(tx).origin.id, dto) : transactionsService.create(dto);
     },
@@ -112,9 +108,7 @@ export function TransactionEditor({ tx, onClose }: { tx?: DashboardTransaction; 
         onFinish={(values) => save.mutate(values)} disabled={save.isPending}>
         <Form.Item name="type" hidden><Input /></Form.Item>
         <div className={css.split}>
-          <Form.Item name="amount" label={currency ? `Importe (${currency})` : 'Importe'} rules={requiredAmount}>
-            <InputNumber<string | number> {...moneyInput} />
-          </Form.Item>
+          <TransactionAmountField label={currency ? `Importe (${currency})` : 'Importe'} />
           <Form.Item name="date" label="Fecha" rules={[{ required: true, message: 'Elige la fecha' }]}>
             <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" inputReadOnly={mobile} />
           </Form.Item>
@@ -146,13 +140,11 @@ export function TransactionEditor({ tx, onClose }: { tx?: DashboardTransaction; 
         )}
         {type === 'EXCHANGE' && (
           <>
-            <Form.Item name="toAmount" label={destinationCurrency ? `Recibes (${destinationCurrency})` : 'Recibes'} rules={requiredAmount}>
-              <InputNumber<string | number> {...moneyInput} />
-            </Form.Item>
+            <AmountField name="toAmount" label={destinationCurrency ? `Recibes (${destinationCurrency})` : 'Recibes'} />
             <ExchangeRateHint form={form} accounts={accounts} />
           </>
         )}
-        <Form.Item name="notes" label="Notas">
+        <Form.Item name="notes" label="Notas" rules={[{ max: 500, message: 'Acorta la nota a 500 caracteres, incluido el cálculo' }]}>
           <Input.TextArea placeholder="Opcional" rows={2} maxLength={500} showCount />
         </Form.Item>
         {!tx && <Checkbox checked={another} onChange={(e) => setAnother(e.target.checked)}>Guardar y crear otra</Checkbox>}

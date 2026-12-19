@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Alert, App, Button, DatePicker, InputNumber, Modal, Select, Spin, Tag } from 'antd';
+import { Alert, App, Button, DatePicker, Modal, Select, Spin, Tag } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs, { type Dayjs } from 'dayjs';
 import 'dayjs/locale/es';
@@ -8,10 +8,12 @@ import { useValuationStatus } from '@/hooks/useValuation';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useAuthStore } from '@/store/auth.store';
 import { invalidateMoneyQueries } from '@/lib/invalidateMoney';
+import { calculate, rateLimits, type NumberDraft } from '@/lib/calculation';
+import { CalculationInput } from '@/components/common/CalculationInput';
 import css from './Approvals.module.css';
 
 const CURRENCIES = ['USD', 'EUR', 'MLC', 'USDT'];
-const num = (v: number) => new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 }).format(v);
+const num = (v: number) => new Intl.NumberFormat('es-ES', { maximumFractionDigits: 6 }).format(v);
 const hintRow = { display: 'flex', flexWrap: 'wrap' as const, gap: 8, alignItems: 'center', justifyContent: 'space-between' };
 
 /**
@@ -30,7 +32,8 @@ export default function RatesPage() {
   const orgId = useAuthStore((s) => s.currentOrg?.id);
   const status = useValuationStatus().data;
   const [month, setMonth] = useState<Dayjs>(dayjs().startOf('month'));
-  const [editing, setEditing] = useState<{ day: string; currency: string; value: number | null } | null>(null);
+  const [editing, setEditing] = useState<{ day: string; currency: string; value: NumberDraft | null } | null>(null);
+  const rate = calculate(editing?.value, rateLimits).value;
   const [closeTo, setCloseTo] = useState<string | null>(null);
 
   const from = month.startOf('month').format('YYYY-MM-DD');
@@ -227,9 +230,9 @@ export default function RatesPage() {
         okText="Guardar"
         cancelText="Cancelar"
         confirmLoading={setRate.isPending}
-        okButtonProps={{ disabled: !editing?.value || editing.value <= 0 }}
+        okButtonProps={{ disabled: rate === null }}
         onCancel={() => setEditing(null)}
-        onOk={() => editing?.value && setRate.mutate({ day: editing.day, currency: editing.currency, value: editing.value })}
+        onOk={() => { if (editing && rate !== null) setRate.mutate({ ...editing, value: rate }); }}
         footer={(orig) => (
           <>
             {editing && editingManual !== undefined && editingAuto === undefined && (
@@ -243,13 +246,12 @@ export default function RatesPage() {
         destroyOnClose
       >
         <p style={{ color: 'var(--eco-fg3)' }}>Cuántos MN vale 1 {editing?.currency} ese día. Gana a la de elTOQUE y queda en el historial.</p>
-        <InputNumber
-          autoFocus
-          style={{ width: '100%' }}
-          min={0.01}
-          addonAfter={`MN / ${editing?.currency ?? ''}`}
-          value={editing?.value ?? undefined}
-          onChange={(v) => editing && setEditing({ ...editing, value: typeof v === 'number' ? v : null })}
+        <CalculationInput
+          label={`Tasa de ${editing?.currency ?? ''}`}
+          limits={rateLimits}
+          suffix={`MN / ${editing?.currency ?? ''}`}
+          value={editing?.value}
+          onChange={(value) => editing && setEditing({ ...editing, value })}
         />
         {editing && (
           <div style={{ display: 'grid', gap: 6, marginTop: 12, fontSize: 13, color: 'var(--eco-fg2)' }}>
@@ -260,7 +262,7 @@ export default function RatesPage() {
                   <Button size="small" loading={delRate.isPending} onClick={() => delRate.mutate({ day: editing.day, currency: editing.currency }, { onSuccess: () => setEditing(null) })}>
                     Volver a la de elTOQUE
                   </Button>
-                ) : editing.value !== editingAuto && (
+                ) : rate !== editingAuto && (
                   <Button size="small" onClick={() => setEditing({ ...editing, value: editingAuto })}>Usar</Button>
                 )}
               </div>
@@ -275,7 +277,7 @@ export default function RatesPage() {
                     <span>
                       La última anterior, del {dayjs(previous.day).format('DD/MM')}{previous.source === 'MANUAL' ? ' (puesta a mano)' : ''}: <b>{num(previous.value)} MN</b>
                     </span>
-                    {editing.value !== previous.value && (
+                    {rate !== previous.value && (
                       <Button size="small" onClick={() => setEditing({ ...editing, value: previous.value })}>Usar</Button>
                     )}
                   </div>

@@ -1,5 +1,7 @@
 import { useState, useMemo } from 'react';
-import { Modal, Form, Input, InputNumber, Select, DatePicker, App } from 'antd';
+import { Modal, Form, Input, Select, DatePicker, App } from 'antd';
+import { AmountField } from '@/components/common/CalculationInput';
+import { amountInCents, formatScaled, type NumberDraft } from '@/lib/calculation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { debtsService, type CreateDebtDto, type UpdateDebtDto, type AddPaymentDto } from '@/services/debts.service';
@@ -254,7 +256,7 @@ export default function DebtsPage() {
   function handleDebtSubmit(values: {
     personName: string;
     description: string;
-    totalAmount: number;
+    totalAmount: NumberDraft;
     type: string;
     accountId: string;
     dueDate?: dayjs.Dayjs;
@@ -276,7 +278,7 @@ export default function DebtsPage() {
     createMutation.mutate({
       personName,
       description,
-      totalAmount: Math.round(values.totalAmount * 100),
+      totalAmount: amountInCents(values.totalAmount),
       type: values.type,
       accountId: values.accountId,
       dueDate,
@@ -284,14 +286,14 @@ export default function DebtsPage() {
   }
 
   function handlePaymentSubmit(values: {
-    amount: number;
+    amount: NumberDraft;
     date: dayjs.Dayjs;
     accountId: string;
     description?: string;
   }) {
     if (!paymentDebtId) return;
     const payload: AddPaymentDto = {
-      amount: Math.round(values.amount * 100),
+      amount: amountInCents(values.amount),
       date: values.date.toISOString(),
       accountId: values.accountId,
       description: values.description?.trim(),
@@ -743,24 +745,8 @@ export default function DebtsPage() {
             <TextArea placeholder="Descripcion o motivo de la deuda" rows={3} maxLength={500} />
           </Form.Item>
 
-          <Form.Item
-            name="totalAmount"
-            label="Monto total"
-            rules={[
-              { required: true, message: 'El monto es obligatorio' },
-              { type: 'number', min: 0.01, message: 'El monto debe ser mayor a 0' },
-            ]}
-          >
-            <InputNumber
-              style={{ width: '100%' }}
-              placeholder="0.00"
-              min={0.01}
-              step={0.01}
-              precision={2}
-              prefix="$"
-              disabled={!!editingDebt}
-            />
-          </Form.Item>
+          <AmountField name="totalAmount" label="Monto total" prefix="$" disabled={!!editingDebt}
+            requiredMessage="El monto es obligatorio" />
 
           <Form.Item
             name="type"
@@ -850,7 +836,7 @@ export default function DebtsPage() {
             fontSize: 12,
             color: 'var(--eco-fg3)',
           }}>
-            {paymentDebt.personName} · Restante: {formatCurrency(paymentRemaining, paymentCurrency)}
+            {paymentDebt.personName} · Restante {formatScaled(paymentRemaining)} {paymentCurrency}
           </div>
         )}
         <Form
@@ -859,25 +845,8 @@ export default function DebtsPage() {
           onFinish={handlePaymentSubmit}
           initialValues={{ date: dayjs() }}
         >
-          <Form.Item
-            name="amount"
-            label="Monto"
-            rules={[
-              { required: true, message: 'El monto es obligatorio' },
-              { type: 'number', min: 0.01, message: 'El monto debe ser mayor a 0' },
-              { type: 'number', max: paymentRemaining / 100, message: `Maximo: ${formatCurrency(paymentRemaining, paymentCurrency)}` },
-            ]}
-          >
-            <InputNumber
-              style={{ width: '100%' }}
-              placeholder="0.00"
-              min={0.01}
-              max={paymentRemaining / 100}
-              step={0.01}
-              precision={2}
-              prefix="$"
-            />
-          </Form.Item>
+          <AmountField name="amount" label="Monto" prefix="$" limits={{ max: paymentRemaining / 100 }}
+            requiredMessage="El monto es obligatorio" />
 
           <Form.Item
             name="date"

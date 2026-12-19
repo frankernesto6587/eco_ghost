@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { App, Button, DatePicker, Form, Input, InputNumber, Modal, Segmented, Select, Spin, Tag, TreeSelect } from 'antd';
+import { App, Button, DatePicker, Form, Input, Modal, Segmented, Select, Spin, Tag, TreeSelect } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import type { ApprovalItem, ApprovalKind } from '@ecoghost/shared';
@@ -11,6 +11,10 @@ import { useAuthStore } from '@/store/auth.store';
 import { invalidateMoneyQueries } from '@/lib/invalidateMoney';
 import { categoriesFor, flattenCategories } from '@/lib/categoryTree';
 import { ExchangeRateHint } from '@/components/transactions/ExchangeRateHint';
+import { TransactionAmountField } from '@/components/transactions/TransactionAmountField';
+import { AmountField } from '@/components/common/CalculationInput';
+import { amountInCents, type NumberDraft } from '@/lib/calculation';
+import { transactionAmount } from '@/lib/amountNote';
 import { formatRelativeDate } from '@/lib/formatters';
 import css from './Approvals.module.css';
 
@@ -28,17 +32,18 @@ const money = (cents: number, currency: string) =>
   `${new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 }).format(cents / 100)} ${currency}`;
 
 type Scope = 'review' | 'mine';
+const editColumns = 'repeat(auto-fit, minmax(min(100%, 142px), 1fr))';
 
 /** Formulario de correccion (importes en unidades, no centavos). */
 interface EditForm {
   date: dayjs.Dayjs;
   description: string;
-  amount: number;
+  amount: NumberDraft;
   accountId: string;
   categoryId?: string | null;
   notes?: string;
   toAccountId?: string;
-  toAmount?: number;
+  toAmount?: NumberDraft;
 }
 
 export default function ApprovalsPage() {
@@ -116,7 +121,7 @@ export default function ApprovalsPage() {
     form.setFieldsValue({
       date: dayjs(item.date),
       description: item.description,
-      amount: item.from.amount / 100,
+      amount: transactionAmount(item.from.amount, item.notes),
       accountId: item.from.accountId,
       categoryId: item.category?.id ?? null,
       notes: item.notes ?? undefined,
@@ -125,21 +130,22 @@ export default function ApprovalsPage() {
   };
 
   /** Solo se manda lo que cambio: asi el historial guarda correcciones reales. */
-  const submitEdit = async () => {
+  const submitEdit = async (v: EditForm) => {
     if (!editing) return;
-    const v = await form.validateFields();
     const { item } = editing;
     const edits: ApprovalEdits = {};
     if (!v.date.isSame(dayjs(item.date), 'day')) edits.date = v.date.format('YYYY-MM-DD');
     if (v.description.trim() !== item.description) edits.description = v.description.trim();
-    if (Math.round(v.amount * 100) !== item.from.amount) edits.amount = Math.round(v.amount * 100);
+    const amount = amountInCents(v.amount);
+    if (amount !== item.from.amount) edits.amount = amount;
     if (v.accountId !== item.from.accountId) edits.accountId = v.accountId;
     if ((v.categoryId ?? null) !== (item.category?.id ?? null)) edits.categoryId = v.categoryId ?? null;
     if ((v.notes ?? '') !== (item.notes ?? '')) edits.notes = v.notes ?? '';
     if (item.to) {
       if (v.toAccountId !== item.to.accountId) edits.toAccountId = v.toAccountId;
-      if (item.kind === 'EXCHANGE' && v.toAmount !== undefined && Math.round(v.toAmount * 100) !== item.to.amount) {
-        edits.toAmount = Math.round(v.toAmount * 100);
+      if (item.kind === 'EXCHANGE' && v.toAmount !== undefined) {
+        const toAmount = amountInCents(v.toAmount);
+        if (toAmount !== item.to.amount) edits.toAmount = toAmount;
       }
     }
     const body = Object.keys(edits).length ? edits : undefined;
@@ -300,18 +306,16 @@ export default function ApprovalsPage() {
         okText={editing?.mode === 'approve' ? 'Aprobar' : 'Guardar'}
         cancelText="Cancelar"
         onCancel={() => setEditing(null)}
-        onOk={submitEdit}
+        onOk={() => form.submit()}
         confirmLoading={approve.isPending || authorEdit.isPending}
         destroyOnClose
       >
-        <Form form={form} layout="vertical" requiredMark={false}>
+        <Form form={form} layout="vertical" requiredMark={false} onFinish={submitEdit}>
           <Form.Item name="description" label="Descripción" rules={[{ required: true, message: 'Falta la descripción' }]}>
             <Input />
           </Form.Item>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Form.Item name="amount" label={`Importe (${fromAccount?.currency ?? editingItem?.from.currency ?? ''})`} rules={[{ required: true }, { type: 'number', min: 0.01 }]}>
-              <InputNumber style={{ width: '100%' }} min={0.01} step={1} />
-            </Form.Item>
+          <div style={{ display: 'grid', gridTemplateColumns: editColumns, gap: 12 }}>
+            <TransactionAmountField label={`Importe (${fromAccount?.currency ?? editingItem?.from.currency ?? ''})`} />
             <Form.Item name="date" label="Fecha" rules={[{ required: true }]}>
               <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY" />
             </Form.Item>
@@ -320,14 +324,12 @@ export default function ApprovalsPage() {
             <Select options={fromOptions.map((a) => ({ label: `${a.name} (${a.currency})`, value: a.id }))} />
           </Form.Item>
           {editingItem?.to && (
-            <div style={{ display: 'grid', gridTemplateColumns: editingItem.kind === 'EXCHANGE' ? '1fr 1fr' : '1fr', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: editColumns, gap: 12 }}>
               <Form.Item name="toAccountId" label="Cuenta destino" rules={[{ required: true }]}>
                 <Select options={toOptions.map((a) => ({ label: `${a.name} (${a.currency})`, value: a.id }))} />
               </Form.Item>
               {editingItem.kind === 'EXCHANGE' && (
-                <Form.Item name="toAmount" label="Recibe" rules={[{ required: true }, { type: 'number', min: 0.01 }]}>
-                  <InputNumber style={{ width: '100%' }} min={0.01} />
-                </Form.Item>
+                <AmountField name="toAmount" label="Recibe" />
               )}
             </div>
           )}

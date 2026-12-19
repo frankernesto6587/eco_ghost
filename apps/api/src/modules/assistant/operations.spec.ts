@@ -41,6 +41,35 @@ const row = (...facts: ReturnType<typeof fact>[]) => ({ target: 0, kind: 'EXPENS
 const input = (...operations: unknown[]) => ({ intent: 'NEW', operations });
 
 describe('Frontera de confianza de la interpretación', () => {
+  it('limpia relato e instrucciones del concepto sin perder el propósito ni cambiar importes o categorías', () => {
+    const source = 'Ayer se me olvidó reportar un jugo que compré para los pintores. Eso es por la categoría de obra y costó tres mil pesos.';
+    for (const quote of [source, 'un jugo que compré para los pintores', 'jugo que compré para los pintores']) {
+      const parsed = parseInterpretation(input(row(
+        fact('description', quote), fact('category','obra'), fact('date','Ayer'),
+        fact('amount','tres mil'), fact('currency','pesos'),
+      )), source);
+      expect(parsed.operations[0].operation.fields).toEqual({
+        kind:'EXPENSE', description:'Jugo para los pintores', category:'obra',
+        date:'Ayer', amount:'tres mil', currency:'pesos',
+      });
+      expect(parsed.operations[0].operation.ambiguous).toEqual([]);
+    }
+  });
+  it('mantiene títulos expresos y cambios manuales, y no admite una instrucción como concepto', () => {
+    const title='Un jugo que compré para los pintores';
+    const override=parseInterpretation(input(row(fact('description',title))), 'Pon como descripción «'+title+'»');
+    expect(override.operations[0].operation.fields.description).toBe(title);
+    const change=parseInterpretation({...input(row(fact('description',title))),intent:'CHANGE'},title);
+    expect(change.operations[0].operation.fields.description).toBe(title);
+    const directive='Ponlo en la categoría de obra';
+    const missing=parseInterpretation(input(row(fact('description',directive))),directive);
+    expect(missing.operations[0].operation.fields.description).toBeUndefined();
+    expect(missing.operations[0].operation.ambiguous).toContain('description');
+    for (const quote of ['Cuenta de luz', 'Proyecto de obra', '4 tejas']) {
+      const result=parseInterpretation(input(row(fact('description',quote),fact('amount','4'))),quote + ' por 4');
+      expect(result.operations[0].operation.fields.description).toBe(quote);
+    }
+  });
   it('mantiene independientes movimientos de distintos tipos y las correcciones dirigidas', () => {
     const result = parseInterpretation(input(
       row(fact('amount', '3000'), fact('description', 'gym')),

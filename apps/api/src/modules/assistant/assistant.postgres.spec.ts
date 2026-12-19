@@ -2,6 +2,7 @@ import { Test } from '@nestjs/testing';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { randomInt, randomUUID } from 'node:crypto';
 import { ConfigModule } from '@nestjs/config';
+import { parseEntryDate } from '../../common/date-range.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { TelegramModule } from '../telegram/telegram.module';
@@ -14,7 +15,7 @@ import { AssistantService } from './assistant.service';
 import { Delivery } from './delivery';
 import { DirectController } from './direct.controller';
 import { SettingsController } from './settings.controller';
-import { parseInterpretation } from './operations';
+import { calendar, parseInterpretation } from './operations';
 
 const url = process.env.ECO_TEST_DATABASE_URL;
 const real = url ? describe : describe.skip;
@@ -27,7 +28,8 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     telegramId = origin + 1,
     threadId = 7;
   const unlinkedId = telegramId + 12000000;
-  const testChats = [chatId, telegramId, unlinkedId].map(BigInt);
+  const otherChatId = chatId - 200_000_000;
+  const testChats = [chatId, telegramId, unlinkedId, otherChatId].map(BigInt);
   let message = origin + 1000,
     updateId = origin;
   let orgId: string, userId: string, accountId: string;
@@ -651,6 +653,231 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       await db.organization.delete({ where: { id: other.id } });
     }
   });
+  describe('Consultas de compras y moneda de gastos en un tema dedicado', () => {
+    const topic = { ...base, chat: { ...base.chat, id: otherChatId } };
+    let organizationId = '', localId: string, usdId: string;
+
+    beforeEach(async () => {
+      const org = await db.organization.create({
+        data: {
+          name: 'Prueba de compras',
+          slug: randomUUID(),
+          telegramChatId: otherChatId,
+          members: { create: { userId, role: 'ADMIN', autoApprove: true } },
+          assistantRoutes: { create: { chatId: otherChatId, threadId, dedicated: true } },
+          assistantSettings: {
+            create: {
+              ...defaults,
+              enabled: true,
+              providers: { ...defaults.providers, speech: 'voice', interpret: 'text' },
+            },
+          },
+          accounts: {
+            create: [
+              { name: 'Caja', currency: 'MN', type: 'CASH' },
+              { name: 'Banco', currency: 'USD', type: 'BANK' },
+            ],
+          },
+          categories: { create: { name: 'comida' } },
+        },
+        include: { accounts: true, assistantSettings: true },
+      });
+      organizationId = org.id;
+      localId = org.accounts.find((a) => a.currency === 'MN')!.id;
+      usdId = org.accounts.find((a) => a.currency === 'USD')!.id;
+      const consentScope = await app.get(Configuration).consentScope(org.id, org.assistantSettings!);
+      await db.assistantPreference.create({ data: { orgId: org.id, userId, consentScope, consentAt: new Date() } });
+    });
+
+    afterEach(async () => {
+      if (!organizationId) return;
+      await db.telegramInbox.deleteMany({ where: { chatId: otherChatId } });
+      await db.telegramExpenseDraft.deleteMany({ where: { orgId: organizationId } });
+      await db.telegramOutbox.deleteMany({ where: { orgId: organizationId } });
+      await db.organization.delete({ where: { id: organizationId } });
+      organizationId = '';
+    });
+
+    async function receive(text: string, voice = false) {
+      const messageId = ++message;
+      if (voice) transcribe.mockResolvedValueOnce(text);
+      const content = voice ? { voice: { file_id: 'nota-' + messageId, duration: 4 } } : { text };
+      await post({ update_id: ++updateId, message: { ...topic, message_id: messageId, ...content } });
+      await flush();
+      return messageId;
+    }
+
+    it('comprueba el cálculo en privado, entiende «cada una» y propone otra moneda sin cambiar el gasto', async () => {
+      const orgId = organizationId;
+      const { consentVersion } = await app.get(SettingsController).settings(orgId, userId);
+      const access = app.get(DirectController);
+      await access.change(orgId, userId, { enabled:true, consentVersion });
+      const date = parseEntryDate(calendar('ayer', new Date())!);
+      const expense = { orgId, createdBy:userId, date, type:'EXPENSE' as const, status:'APPROVED' as const };
+      await db.organization.update({where:{id:orgId}, data:{defaultAccountId:localId}});
+      await db.transaction.createMany({data:[
+        {...expense, accountId:localId,description:'4 tejas + transporte + 44m cable + limpieza', amount:1842000,
+          notes:'Importe · 1250*4+3000+44*180+2500 = 18420.00'},
+        ...[800, 900, 1050].map(amount => ({...expense, accountId:usdId, description:'comida', amount})),
+      ]});
+      const chat = {id:telegramId, type:'private' as const};
+      const send = async (text:string, replyTo?:number) => {
+        const start = sent.size;
+        transcribe.mockResolvedValueOnce(text);
+        await post({update_id:++updateId, message:{
+          chat, from:base.from, message_id:++message, voice:{file_id:'speech-'+message,duration:4},
+          ...(replyTo && {reply_to_message:{message_id:replyTo}}),
+        }});
+        await flush();
+        expect(sent.size).toBe(start+1);
+        expect(sent.get(message)?.chat).toBe(BigInt(telegramId));
+        return sent.get(message)!;
+      };
+      try {
+        const calls = interpret.mock.calls.length;
+        const first = await send('El costo de las tejas que compré ayer, ¿cuánto fue?');
+        expect(first.text).toContain('4 × 1250.00 = 5000.00 MN');
+        const follow = await send('¿Y cada una?',message);
+        expect(follow.text).toContain('Precio por unidad deducido de la nota · 1250.00 MN');
+        expect(interpret).toHaveBeenCalledTimes(calls);
+        expect(await db.assistantDraft.count({where:{batch:{orgId}}})).toBe(0);
+        const draft = await send('Registra 22 comida');
+        expect(draft.text).toContain('22.00 MN');
+        expect(draft.text).toContain('últimos 3 gastos con este concepto fueron en USD');
+        const id = message;
+        const choose = draft.options.buttons?.flat().find(b => b.text==='Usar USD');
+        expect(choose).toBeDefined();
+        await post({update_id:++updateId, callback_query:{
+          id:String(updateId), from:base.from, data:choose!.callback_data, message:{chat,message_id:id},
+        }});
+        await flush();
+        expect(sent.get(id)?.text).toContain('22.00 USD');
+        expect(sent.get(id)?.text).toContain('⚠ Cuenta');
+        const publicId = await receive('Registra 22 comida');
+        const form = await db.assistantDraft.findFirstOrThrow({where:{input:{orgId,messageId:publicId}},include:{batch:true}});
+        const group = sent.get(form.batch.messageId!)!;
+        expect(group.text).toContain('22.00 MN');
+        expect(JSON.stringify(group.options.buttons)+group.text).not.toMatch(/Usar USD|últimos 3 gastos/);
+        expect(await db.transaction.count({where:{orgId}})).toBe(4);
+      } finally {
+        await access.change(orgId,userId,{enabled:false,consentVersion});
+      }
+    });
+
+    it('responde en privado al coste reformulado por voz y texto, y solo interpreta el registro de un audio mixto', async () => {
+      const where = { orgId: organizationId };
+      const yesterday = parseEntryDate(calendar('ayer', new Date())!);
+      const expense = { ...where, accountId: localId, createdBy: userId, date: yesterday, type: 'EXPENSE' as const };
+      await db.transaction.createMany({
+        data: [
+          { ...expense, description: '4 tejas + transporte', amount: 1_654_300, status: 'APPROVED' },
+          { ...expense, description: 'Pintura', amount: 75_000, status: 'APPROVED' },
+          { ...expense, description: 'Tejas', amount: 81_000, status: 'PENDING' },
+          { ...expense, date: new Date(), description: 'Tejas', amount: 92_000, status: 'APPROVED' },
+        ],
+      });
+      const ledger = () => db.transaction.findMany({ where, orderBy: { id: 'asc' } });
+      const original = await ledger();
+      const calls = interpret.mock.calls.length;
+      const voices = transcribe.mock.calls.length;
+      const first = 'El costo de las tejas que compré ayer, ¿cuánto fue?';
+      const second = 'Las tejas que compré ayer, ¿cuánto me costaron?';
+      const checkReply = (from: number) => {
+        const replies = bot.send.mock.calls.slice(from);
+        const direct = replies.filter(([to]) => to === BigInt(telegramId));
+        expect(direct).toHaveLength(1);
+        expect(direct[0][1]).toMatch(/16543[.,]00\s*MN/i);
+        expect(direct[0][1]).toMatch(/sin desglose/i);
+        expect(direct[0][1]).not.toMatch(/no he podido resolver|no pude completar|pintura|(?:750|810|920)[.,]00/i);
+        const group = replies.filter(([to]) => to === BigInt(otherChatId)).map(([, text]) => text);
+        expect(group.some((text) => /por privado/i.test(text))).toBe(true);
+        expect(group.join(' ')).not.toMatch(/tejas|transporte|16543|desglose/i);
+      };
+      for (const [text, voice] of [[first, true], [second, true], [first, false]] as const) {
+        const from = bot.send.mock.calls.length;
+        await receive(text, voice);
+        checkReply(from);
+        expect(interpret).toHaveBeenCalledTimes(calls);
+        expect(await db.assistantDraft.count({ where: { batch: where } })).toBe(0);
+        expect(await db.telegramExpenseDraft.count({ where })).toBe(0);
+        expect(await ledger()).toEqual(original);
+      }
+      expect(transcribe).toHaveBeenCalledTimes(voices + 2);
+
+      const from = bot.send.mock.calls.length;
+      const messageId = await receive('Registra 820 comida Caja y dime cuánto me costaron las tejas ayer', true);
+      checkReply(from);
+      expect(interpret).toHaveBeenCalledTimes(calls + 1);
+      expect(interpret.mock.calls.at(-1)?.[1]).toBe('Registra 820 comida Caja');
+      const drafts = await db.assistantDraft.findMany({ where: { batch: where }, include: { input: true } });
+      expect(drafts).toHaveLength(1);
+      expect(drafts[0]).toMatchObject({
+        state: 'DRAFT',
+        entryId: null,
+        input: { messageId },
+        data: { fields: { kind: 'EXPENSE', description: 'comida', amount: '820' } },
+      });
+      expect(await ledger()).toEqual(original);
+      expect(await db.debt.count({ where })).toBe(0);
+      expect(await db.telegramOutbox.count({ where })).toBe(0);
+      expect(await db.auditLog.count({ where: { ...where, entity: { in: ['Transaction', 'Debt'] } } })).toBe(0);
+    });
+
+    it('infiere solo la moneda, exige elegir cuenta e invalida el botón al cambiar /cuenta antes de enviar', async () => {
+      const where = { orgId: organizationId };
+      await db.organization.update({ where: { id: organizationId }, data: { defaultAccountId: usdId } });
+      const messageId = await receive('Registra 435 comida');
+      const draft = await db.assistantDraft.findFirstOrThrow({
+        where: { input: { ...where, messageId } }, include: { batch: true },
+      });
+      const id = draft.batch.messageId!;
+      const buttons = (target: number) => sent.get(target)?.options.buttons?.flat() ?? [];
+      const press = async (target: number, label: string) => {
+        const data = buttons(target).find((button) => button.text.includes(label))?.callback_data;
+        if (!data) throw new Error('Botón ausente ' + label + ' en ' + JSON.stringify(sent.get(target)));
+        await post({
+          update_id: ++updateId,
+          callback_query: { id: String(updateId), from: base.from, data, message: { ...topic, message_id: target } },
+        });
+        await flush();
+      };
+      expect(sent.get(id)?.text).toContain('435.00 USD');
+      expect(sent.get(id)?.text).toMatch(/⚠.*Cuenta/);
+      await press(id, 'Enviar selección');
+      expect(buttons(id).some((button) => button.text.includes('Confirmar'))).toBe(false);
+      await press(id, 'Volver al lote');
+      expect(await db.transaction.count({ where })).toBe(0);
+
+      const configId = await receive('/cuenta');
+      const picker = await db.telegramExpenseDraft.findFirstOrThrow({ where: { ...where, messageId: configId } });
+      await press(picker.botMessageId!, 'Caja (MN)');
+      expect(await db.organization.findUniqueOrThrow({ where: { id: organizationId } })).toMatchObject({
+        defaultAccountId: localId,
+      });
+      // El botón visible se firmó con USD. El primer toque debe refrescar y no aplicarlo.
+      await press(id, 'Editar 1');
+      expect(bot.answerCallback).toHaveBeenLastCalledWith(expect.any(String), expect.stringMatching(/ha cambiado/i));
+      expect(sent.get(id)?.text).toContain('435.00 MN');
+      expect(sent.get(id)?.text).toMatch(/⚠.*Cuenta/);
+      await press(id, 'Editar 1');
+      await press(id, 'Cuenta');
+      await press(id, 'Caja');
+      await press(id, 'Enviar selección');
+      expect(await db.transaction.count({ where })).toBe(0);
+      await press(id, 'Confirmar envío');
+      const entries = await db.transaction.findMany({ where });
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        status: 'PENDING',
+        aiAssisted: true,
+        aiOperationId: draft.id,
+        type: 'EXPENSE',
+        accountId: localId,
+        amount: 43500,
+      });
+    });
+  });
+
   it('audio mixto separa una consulta privada y un borrador. Revalida al revocar', async () => {
     transcribe.mockResolvedValueOnce('Registra 3000 gym Caja y dime cuánto gasté en agua este mes');
     const update = audio();

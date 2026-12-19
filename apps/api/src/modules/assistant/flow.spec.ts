@@ -9,10 +9,25 @@ import { Configuration } from './configuration';
 
 describe('Orquestación de intenciones', () => {
   it.each([
+    'Las tejas que compré ayer, ¿cuánto me costaron?',
+    'El costo de las tejas que compré ayer, ¿cuánto fue?',
+    'Las tejas que compré ayer cuánto me costaron',
+    '4 tejas que compré ayer, ¿cuánto costaron?',
+    'Las tejas que compré ayer, dime cuánto costaron',
+    '¿A cuánto salió cada teja ayer?',
+    '¿Y cada una?',
+  ])('conserva el tema de la pregunta sin generar un registro para %s', text => {
+    expect(splitIntents(text)).toEqual({reads:[text], writes:''});
+    expect(formValue(text)).toBe(false);
+  });
+  it.each([
     ['Registra 800 comida. ¿Cuánto gasté este mes?', 'Registra 800 comida', '¿Cuánto gasté este mes?'],
     ['¿Cuánto gasté en agua? Y anota 10,50 comida', 'anota 10,50 comida', '¿Cuánto gasté en agua?'],
     ['2000 pan y también dime con cuánto amanecí', '2000 pan', 'dime con cuánto amanecí'],
     ['Anótame 500 pan, dime cuánto gasté', 'Anótame 500 pan', 'dime cuánto gasté'],
+    ['Registra 500 pan, ¿cuánto me costaron las tejas?', 'Registra 500 pan', '¿cuánto me costaron las tejas?'],
+    ['Compré las tejas por 500. ¿Cuánto costó el cable?', 'Compré las tejas por 500', '¿Cuánto costó el cable?'],
+    ['Registra 500 pan y dime cuánto me costaron las tejas ayer', 'Registra 500 pan', 'dime cuánto me costaron las tejas ayer'],
   ])('separa la puntuación del dictado sin partir los decimales de %s', (text, writes, read) => {
     expect(splitIntents(text)).toEqual({ reads: [read], writes });
   });
@@ -36,6 +51,9 @@ describe('Orquestación de intenciones', () => {
     (text) => expect(registrationRequest(text)).toBe(false),
   );
   it('preserva varias operaciones y separa lecturas y simulaciones', () => {
+    expect(splitIntents('¿Cuánto gasté en ocio y cuánto costaron las tejas?')).toEqual({
+      reads: ['¿Cuánto gasté en ocio', 'cuánto costaron las tejas?'], writes: '',
+    });
     expect(splitIntents('Registra 3000 gym y 700 agua y dime cuánto gasté en ocio este mes')).toEqual({
       reads: ['dime cuánto gasté en ocio este mes'],
       writes: 'Registra 3000 gym y 700 agua',
@@ -75,6 +93,7 @@ describe('Documentos', () => {
   it('extrae múltiples filas, importes con coma y descripciones entre comillas', () => {
     const input = 'tipo;importe;descripcion;moneda\ngasto;2,05;"luz; agua";MN\ningreso;20;venta;USD';
     const result = parseDocument(input);
+    expect(result.operations.every(o => mergeFields(emptyOperation(), o.operation, new Date()).document)).toBe(true);
     expect(result.operations.map((o) => o.operation.fields)).toEqual([
       { kind: 'EXPENSE', amount: '2,05', description: 'luz; agua', currency: 'MN' },
       { kind: 'INCOME', amount: '20', description: 'venta', currency: 'USD' },

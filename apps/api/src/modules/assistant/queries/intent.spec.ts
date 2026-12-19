@@ -16,6 +16,18 @@ const data: Catalog = {
 const parse = (s:string, prior?:Context) => plan(cleaned(s),now,data,{gym:'Gimnasio'},prior);
 
 describe('consultas locales en español',()=>{
+  it.each([
+    ['Las tejas que compré ayer, ¿cuánto me costaron?', 'tejas'],
+    ['El costo de las tejas que compré ayer, ¿cuánto fue?', 'tejas'],
+    ['Dime cuánto me costaron las tejas ayer', 'tejas'],
+    ['¿A cuánto salió cada teja ayer?', 'teja'],
+    ['¿Cuánto costó cada teja que compré ayer?', 'teja'],
+    ['¿Cuánto pagué por las tejas ayer?', 'tejas'],
+    ['Las tejas que compré ayer, dime cuánto costaron', 'tejas'],
+    ['¿Cuánto costaron las 12 tejas ayer?', '12 tejas'],
+  ])('identifica la compra y fecha de %s', (text,subject)=>{
+    expect(parse(text)).toMatchObject({kind:'purchase',subject,range:{from:'2026-03-20',to:'2026-03-20'}});
+  });
   it('resuelve el dictado «cuánto gasten» solo como consulta y comprueba el catálogo',()=>{
     expect(parse('¿Cuánto gasten ocio este mes?')).toEqual(parse('¿Cuánto gasté en ocio este mes?'));
     expect(cleaned('Registra cuánto gasten mañana')).toBe('registra cuanto gasten manana');
@@ -44,6 +56,9 @@ describe('consultas locales en español',()=>{
     expect(parse(text)).toMatchObject({kind:'opening',range:{from,to:'2026-03-21'}});
   });
   it.each([
+    ['¿Cuál fue el importe de los ingresos ayer?', 'income'],
+    ['¿Cuánto fue el valor de mis transferencias?', 'transfer'],
+    ['¿Cuál fue el saldo de cada cuenta ayer?', 'accounts'],
     ['¿Quién me debe dinero?', 'owed'],['¿Cuánto he cambiado este mes?','exchange'],
     ['¿A qué tasa promedio compré dólares?', 'rate'],['¿Qué cuentas tienen saldo negativo?','negative'],
     ['¿Cómo ha evolucionado mi patrimonio?', 'wealth'],['¿Qué operaciones tengo pendientes de aprobar?','queue'],

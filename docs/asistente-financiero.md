@@ -61,6 +61,16 @@ La transcripción usa [gpt-transcribe](https://developers.openai.com/api/docs/mo
 8. Las operaciones asistidas siempre entran en PENDING, también las de un propietario y los reenvíos. Solo una acción de revisión humana puede contabilizarlas. Si hay otro revisor en la organización el autor no puede aprobar la suya. Los pagos pendientes reservan capacidad, sin reducir saldos reales. Corregir una operación ya contabilizada o borrarla por orden de la IA no está habilitado. Requeriría una nueva acción versionada en Aprobaciones, con snapshot, bloqueo y revisión manual.
 9. La web y Android consultan la bandeja abierta periódicamente. El servidor bloquea por operación y comprueba membresía, versión, período, moneda y referencias. En Telegram, una bandeja de salida se publica después del commit y se vuelve a intentar si falla. Revisar filas con ocho intentos agotados antes de reactivar la entrega. Los identificadores financieros impiden duplicar asientos aunque Telegram pueda duplicar una notificación tras un fallo de red.
 
+## Gastos dictados y precios de compras
+
+En los gastos de voz o texto del asistente, una cuenta indicada aporta su moneda. Si faltan ambas, Eco busca la cuenta activa de la organización configurada con `/cuenta`, igual que el registro clásico. Muestra su moneda como predeterminada y permite elegir la cuenta. Una divisa explícita se respeta y una contradicción requiere revisión. En Eco, «peso» y «pesos» corresponden a MN. Este valor predeterminado de grupo se limita a gastos asistidos y excluye documentos, cambios, transferencias y deudas.
+
+En privado se ofrece otra moneda si los tres últimos gastos aprobados del mismo usuario con ese concepto normalizado coinciden en otra divisa. La muestra se limita a 250 movimientos recientes de la organización y descarta las cuentas inactivas para hacer la sugerencia. Aceptar la recomendación solo modifica el borrador. Si cambia la moneda propuesta mientras el formulario está abierto, los botones antiguos piden revisar la nueva vista.
+
+El extractor conserva evidencia literal. El concepto de un gasto nuevo se revisa para separar expresiones como «olvidé reportar» o instrucciones de clasificación. Se conserva el propósito de la compra. Una descripción pedida expresamente o editada por el usuario tiene prioridad. Esta limpieza no ejecuta instrucciones ni agrega información a otros campos.
+
+Las preguntas sobre precios usan el lector de gastos aprobados. Se contrastan el artículo, el período, la descripción, la cantidad y el cálculo de la nota. Se muestra el precio unitario deducido solo si las comprobaciones coinciden. El lector funciona sin una segunda llamada al modelo ni acceso del proveedor al historial. Las notas libres quedan en Eco. Para ampliar la gramática y revisar sus límites, consulta `apps/api/src/modules/assistant/queries/README.md`.
+
 ## Documentos
 
 Adjunta un archivo con pie `/importar`. Se admiten CSV UTF-8 de hasta 128 KiB, una línea por operación y hasta 25 operaciones. Se aceptan comas o punto y coma como separador y comillas dobles. Todas las columnas deben estar reconocidas. No se evalúan fórmulas ni se ejecutan archivos. Para cantidades usa un importe positivo y tipo separado.

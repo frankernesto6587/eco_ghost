@@ -48,6 +48,7 @@ export class QueryService {
     // Sin mensajes, nombres, importes, resultados ni hipótesis. El identificador
     // del actor nunca se toma del JSON que guardamos.
     const payload = json({kind,filters,range,dated,role:a.role,consent:a.preference?.consentScope,
+      ...(kind==='purchase' && q.purchaseRef && {purchaseRef:q.purchaseRef}),
       ...(directInput && a.chatId === a.telegramId ? { directInput, consentAt: a.preference?.consentAt?.getTime() } : {})});
     const data = {filters:payload, expiresAt:new Date(Date.now()+15*60_000)};
     if (row) {
@@ -105,7 +106,9 @@ export class QueryService {
       const {fresh,query,row,report} = prepared;
       const result = await report.render();
       await this.config.recheck(fresh);
-      if (!options?.stateless && !query.kind.startsWith('sim')) await this.persist(fresh,query,row,options?.directInput);
+      if (!options?.stateless && !query.kind.startsWith('sim')) {
+        await this.persist(fresh,{...query,purchaseRef:report.purchaseRef},row,options?.directInput);
+      }
       return result;
     } catch (e) {
       if (e instanceof Clarify) return e.message;

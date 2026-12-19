@@ -71,6 +71,7 @@ export function parseDocument(csv: string): Interpretation {
       const cells = values(line, delimiter);
       valid(cells.length === keys.length);
       const operation = emptyOperation();
+      operation.document = true;
       for (const [i, field] of keys.entries()) {
         let value = cells[i];
         if (!value) continue;

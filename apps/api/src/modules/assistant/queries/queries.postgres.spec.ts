@@ -220,6 +220,35 @@ suite('Consultas privadas con PostgreSQL',()=>{
     expect(five).toContain(day+' | 50.00 | 0.00');
     expect((await run('Amanecer y gastos de hoy en cuenta Billetera'))?.match(/^[0-9-]+ \| /gm)).toHaveLength(1);
   });
+  it('deduce el precio unitario únicamente de un cálculo comprobado, con seguimiento privado y acotado', async()=>{
+    const account=await db.account.findFirstOrThrow({where:{orgId,name:'Caja'}});
+    const base={orgId,createdBy:userId,accountId:account.id,type:'EXPENSE' as const,status:'APPROVED' as const,
+      date:new Date(+resolveRange(dayKey(reference),dayKey(reference)).from-1),
+      description:'4 tejas + transporte + 44m cable + limpieza',amount:1842000,
+      notes:'No divulgar esta nota\nImporte · 1250*4+3000+44*180+2500 = 18420.00'};
+    const tx=await db.transaction.create({data:base});
+    const question='Las tejas que compré ayer, ¿cuánto me costaron?';
+    for(const text of [question, '¿Y cada una?', '¿Cuánto costó cada teja ayer?', 'El costo de las tejas que compré ayer, ¿cuánto fue?']) {
+      const response=await run(text);
+      expect(response).toContain('Precio por unidad deducido de la nota · 1250.00 MN');
+      expect(response).toContain('4 × 1250.00 = 5000.00 MN');
+      expect(response).toContain('Total de la compra · 18420.00 MN');
+      expect(response).not.toContain('No divulgar');
+    }
+    const stored=await db.assistantContext.findFirstOrThrow({where:scope(a)});
+    expect(JSON.stringify(stored.filters)).not.toMatch(/teja|cable|1250|18420|No divulgar/);
+    const other=(await config.access({chatId,threadId:37,telegramId}))!;
+    expect(await service.ask(other,'¿Y cada una?')).not.toContain('1250.00');
+    expect(await service.ask(a,'¿Y cada una?',{stateless:true})).not.toContain('1250.00');
+    await db.transaction.update({where:{id:tx.id},data:{version:{increment:1},notes:null}});
+    expect(await run('¿Y cada una?')).toContain('Cambió la compra');
+    expect(await run(question)).toContain('Sin desglose');
+    await db.transaction.create({data:{...base,description:'Tejas adicionales',amount:16000,notes:null}});
+    const many=await run(question);
+    expect(many).toContain('varias compras');
+    expect(many).not.toContain('1250.00');
+    expect(await run('¿Y cada una?')).toContain('Repite el nombre');
+  });
   it('impide reutilizar una autorización revocada',async()=>{
     await db.assistantPreference.updateMany({where:{orgId,userId},data:{consentAt:null}});
     await expect(run('resumen')).rejects.toThrow(ForbiddenException);

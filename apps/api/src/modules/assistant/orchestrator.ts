@@ -6,6 +6,7 @@ import { AlertsService } from './alerts/alerts.service';
 import { Access, Configuration, json, object, scope } from './configuration';
 import { Insights, Signal } from './insights';
 import { potential, cleaned } from './queries/intent';
+import { purchaseQuestion } from './queries/purchase-question';
 import { normalize } from './operations';
 import { TelegramClient, TelegramError } from '../telegram/telegram.client';
 
@@ -33,6 +34,7 @@ export function registrationRequest(text: string) {
 export function formValue(text: string) {
   return (
     !/[¿?\n;]/.test(text) &&
+    !purchaseQuestion(cleaned(text)) &&
     !blocked.test(normalize(text)) &&
     /^(?:en |con |por |ayer$|hoy$|anteayer$|manana$|el segundo |la segunda |de la cuenta )/.test(normalize(text)) &&
     !/\b(?:cuant[oa]s?|quien|que|cual|gaste|ingrese|saldo|dime|revisa|compara|analiza|gastos|ingresos|simula)\b/.test(
@@ -50,13 +52,32 @@ export function looksLikeRequest(text: string) {
     /^\/(?:alertas?|informe|recordatorio|opinion|mejoras)\b/.test(t)
   );
 }
+const boundary = /(?:[,.!]\s*(?:y\s+)?|\s+(?:y|adem[aá]s|tambi[eé]n)\s+)(?:tambi[eé]n\s+)?(?=¿?(?:dime|cu[aá]nt[oa]s?|c[oó]mo|registra(?:me)?|an[oó]ta(?:me)?|ap[uú]nta(?:me)?|agrega|av[ií]same|recu[eé]rdame|compara|muestra|simula|consulta)\b|¿)|\s+y\s+(?=(?:revisa|analiza)\b)|[;\n]+|\s+(?=¿)|(?<=\?)\s+(?:y\s+)?/giu;
+
+function purchaseTopic(prefix: string, next: string) {
+  const topic = cleaned(prefix);
+  if (!topic || register.test(topic) || blocked.test(topic) || /\b(?:cuanto|dime|gaste|pague)\b/.test(topic)) return false;
+  if (!/^(?:dime )?(?:(?:a |en )?cuanto|cual)\b/.test(next)) return false;
+  if (!purchaseQuestion(topic + ' ' + next)) return false;
+  if (/\bque (?:compre|compramos|adquiri)\b/.test(topic)) return true;
+  return !/^\d|^(?:compre|compramos|anade|pago)\b|\b\d+ (?:pesos?|mn|cup|usd|dolares?|eur)\b/.test(topic);
+}
+
 export function splitIntents(text: string) {
-  // Sólo dividir entre intenciones explícitas. Las enumeraciones de importes llegan completas al extractor.
-  const clauses = text
-    .trim()
-    .split(
-      /(?:[,.!]\s*(?:y\s+)?|\s+(?:y|adem[aá]s|tambi[eé]n)\s+)(?:tambi[eé]n\s+)?(?=¿?(?:dime|cu[aá]nt[oa]s?|c[oó]mo|registra(?:me)?|an[oó]ta(?:me)?|ap[uú]nta(?:me)?|agrega|av[ií]same|recu[eé]rdame|compara|muestra|simula|consulta)\b|¿)|\s+y\s+(?=(?:revisa|analiza)\b)|[;\n]+|\s+(?=¿)|(?<=\?)\s+(?:y\s+)?/iu,
-    );
+  // Una pausa antes de la pregunta puede separar el producto de su precio.
+  // No mover una orden de registro ni el importe de otra operación a la consulta.
+  const clauses: string[] = [];
+  const breaks = [...text.matchAll(boundary)];
+  let start = 0;
+  for (const [i, separator] of breaks.entries()) {
+    const prefix = text.slice(start, separator.index).trim();
+    const end = separator.index! + separator[0].length;
+    const next = cleaned(text.slice(end, breaks[i + 1]?.index));
+    if (!/[;\n]/.test(separator[0]) && purchaseTopic(prefix, next)) continue;
+    clauses.push(prefix);
+    start = end;
+  }
+  clauses.push(text.slice(start));
   const reads: string[] = [],
     writes: string[] = [];
   for (const c of clauses.map((v) => v.trim()).filter(Boolean)) {

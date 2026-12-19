@@ -138,7 +138,7 @@ export class AssistantService {
         });
         if (route && (route.dedicated || predates(route.activatedAt))) return true;
       }
-      return !!audio || !!reply || registration;
+      return !!audio || !!reply || registration || (/^\d+\s/.test(raw) && looksLikeRequest(raw));
     }
     if (!direct && reply && !form && !explicit && !addressed && !cq && !msg?.reply_to_message?.from?.id) return true;
     if (!a?.consent) {

@@ -12,6 +12,8 @@ import { Access } from '../configuration';
 import { kinds, money } from '../operations';
 import { Catalog, Kind, Key, Query } from './intent';
 import { Clarify, current, Period } from './period';
+import { matchPurchase, purchaseWords } from './purchase-question';
+import { purchaseBreakdown } from './purchase-breakdown';
 
 const safe = (s: string) => s.replace(/[\x00-\x1f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 65);
 const period = (r: Period) => r.from === r.to ? r.from : r.from + ' a ' + r.to;
@@ -52,6 +54,8 @@ const flowKeys: Key[] = ['account','category','except','tag','project','author']
 type Registered = { run: () => Promise<string[]>; filters: Key[]; compare?: boolean; date?: 'now'|'month'|'closing'|'optional' };
 /** Instancia exclusivamente local a una pregunta. Nunca comparte filtros entre actores. */
 export class Reports {
+  // Solo se conserva una referencia al concepto de una compra inequívoca. Sin texto ni importes.
+  purchaseRef?: Query['purchaseRef'];
   constructor(
     private readonly readers: Readers,
     private readonly a: Access,
@@ -89,6 +93,7 @@ export class Reports {
       exchange: fx, transfer: fx, rate: fx,
       queue: {run: () => this.queue(), filters: ['account','category','author'], date:'optional'},
       movements: {run: () => this.movements(), filters: flowKeys},
+      purchase: {run: () => this.purchase(), filters: flowKeys},
       simSpend: { ...balance, date:'now' }, simFx: { ...balance, date:'now' },
       budget, simReduce: budget,
     };
@@ -154,6 +159,57 @@ export class Reports {
       ...(f.category && {categoryId:{in:all(f.category)}}),
       ...(f.except && {OR:[{categoryId:null}, {categoryId:{notIn:all(f.except)}}]}),
     };
+  }
+
+  private async purchase() {
+    const {purchaseRef:ref, range} = this.q;
+    let subject = this.q.subject;
+    if (ref) {
+      const original = await this.db.transaction.findFirst({
+        where: flowWhere({orgId:this.orgId, type:'EXPENSE', id:ref.id, version:ref.version}),
+        select: {description:true},
+      });
+      if (!original) throw new Clarify('Cambió la compra anterior. Vuelve a indicar el producto y la fecha.');
+      subject = purchaseWords(original.description).slice(ref.offset,ref.offset + ref.length);
+    }
+    if (!subject) throw new Clarify('Indica el producto que quieres buscar.');
+    const rows = await this.db.transaction.findMany({
+      where: flowWhere({...this.base(range), type:'EXPENSE', accountId:{in:this.accounts(this.f.currency).map(x=>x.id)}}),
+      select: {id:true, version:true, description:true, date:true, amount:true, account:{select:{currency:true}}},
+      orderBy:[{date:'desc'},{id:'asc'}], take:2001,
+    });
+    if (rows.length > 2000) throw new Clarify(tooMany);
+    const hits = rows.flatMap(tx => {
+      const match = matchPurchase(tx.description, subject);
+      return match ? [{tx,match}] : [];
+    });
+    if (!hits.length) return ['No encontré gastos aprobados con «' + safe(subject) + '» en la descripción. Prueba otra fecha o concepto.'];
+    const describe = ({tx}:typeof hits[number]) =>
+      dayKey(tx.date) + ' · ' + safe(tx.description) + ' · ' + money(tx.amount) + ' ' + safe(tx.account.currency);
+    if (hits.length > 1) return [
+      'Encontré varias compras. Estos son los totales de cada gasto.',
+      ...limited(hits.map(describe),5), 'Repite el producto con la fecha o la cuenta para distinguirlas.',
+    ];
+    const [{tx,match}] = hits;
+    const original = await this.db.transaction.findFirst({
+      where:flowWhere({orgId:this.orgId, type:'EXPENSE', id:tx.id, version:tx.version, amount:tx.amount}),
+      select:{notes:true},
+    });
+    if (!original) throw new Clarify('La compra cambió durante la consulta. Repite la pregunta.');
+    this.purchaseRef = {id:tx.id, version:tx.version, offset:match.offset, length:match.name.length};
+    const detail = purchaseBreakdown(tx.description, original.notes, tx.amount, match.name);
+    const currency = ' ' + safe(tx.account.currency);
+    if (!detail) return [
+      describe(hits[0]),
+      'Es el total del gasto. Sin desglose verificable, no puedo asegurar el precio por unidad.',
+    ];
+    return [
+      (detail.average ? 'Promedio por unidad según la cantidad registrada' : 'Precio por unidad deducido de la nota') +
+        ' · ' + money(detail.unit) + currency,
+      '«' + safe(match.name) + '» · ' + detail.quantity + ' × ' + money(detail.unit) + ' = ' + money(detail.subtotal) + currency,
+      'Total de la compra · ' + money(tx.amount) + currency,
+      dayKey(tx.date) + ' · ' + safe(tx.description),
+    ];
   }
   private async totals(currency: string, r: Period) {
     const rows = await this.db.transaction.groupBy({

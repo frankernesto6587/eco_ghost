@@ -31,6 +31,16 @@
 
 Los nombres son ilustrativos. Los campos identificados deben existir en la organización. Los períodos admiten fechas ISO o día/mes/año, hoy, ayer, esta semana, el mes pasado, meses por nombre y últimos N días o meses hasta un máximo de 366 días. El flujo sin período usa el mes natural actual. La comparación por defecto usa el período anterior según `resolveRange`. Los intervalos inclusivos se convierten al huso `APP_TZ`. Las cifras se muestran en moneda nativa, sin sumar unidades distintas.
 
+## Consultar el precio de una compra
+
+«Las tejas que compré ayer, ¿cuánto me costaron?» y «El costo de las tejas de ayer, ¿cuánto fue?» son consultas completas. El orquestador mantiene el producto y su pregunta juntos. Una orden independiente en el mismo mensaje conserva su propio flujo de borrador.
+
+El informe busca palabras completas en descripciones de gastos de la organización mediante `flowWhere`, con fechas de Eco, los filtros indicados y un máximo de 2.000 candidatos. Si hay más, solicita acotar la consulta. Las coincidencias múltiples se presentan por separado. La respuesta detallada se envía por privado.
+
+Con una sola compra, se verifica la versión del gasto antes de leer su nota. Para una descripción como «4 tejas + transporte», la línea de la calculadora `Importe · 1250*4+3000 = 8000.00` permite inferir 1.250 por unidad y 5.000 por las tejas. La suma se comprueba en centavos frente al importe registrado. Deben coincidir el número y orden de los conceptos y las cantidades de los productos. Una fórmula que no se puede verificar, una cantidad repetida o un artículo ambiguo impiden atribuir un precio unitario. Sin nota, una compra simple como «4 tejas» permite indicar el promedio aritmético exacto por unidad. No se divide el importe de una compra mixta entre las unidades de un solo artículo.
+
+El seguimiento «¿Y cada una?» usa el contexto de quince minutos. Solo se guarda una referencia al movimiento, su versión y la posición del producto en la descripción normalizada. Se vuelve a consultar el movimiento aprobado con los permisos vigentes. Al caducar el contexto o cambiar la compra se pide precisar el producto de nuevo.
+
 ## Seguridad y persistencia
 
 - `Configuration.recheck` comprueba usuario, grupo, tema, rol, organización, configuración y consentimiento antes de la lectura y de devolver los datos. La entrega privada comprueba el acceso otra vez.

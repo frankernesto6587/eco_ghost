@@ -64,7 +64,7 @@ export function details(r: Resolved, compact = false, full = false) {
   const { display: v } = r;
   const parts = [
     heading(r),
-    [r.amount ? money(r.amount) : (v.amount ?? '¿Importe?'), v.currency, v.account].filter(Boolean).join(' '),
+    [r.amount ? money(r.amount) : (v.amount ?? '¿Importe?'), v.currency, r.defaultCurrency && '(según /cuenta)', v.account].filter(Boolean).join(' '),
   ];
   if (v.toAccount || v.toAmount)
     parts.push(
@@ -116,6 +116,7 @@ export function render(a: Access, b: Batch, rows: Row[], screen: Screen, voice: 
   const field = screen.field;
   const page = screen.page ?? 0;
   const name = screen.name ?? 'summary';
+  const direct = a.chatId === a.telegramId;
   // Vincula la acción a la versión, identidad, valores y opciones que se vieron.
   const snapshot = JSON.stringify([
     a.userId,
@@ -132,6 +133,8 @@ export function render(a: Access, b: Batch, rows: Row[], screen: Screen, voice: 
       r.problems,
       r.warning,
       r.duplicate,
+      ...(r.defaultCurrency ? [r.defaultCurrency] : []),
+      ...(direct && Object.keys(r.suggestions).length ? [r.suggestions] : []),
     ]),
   ]);
   const key = process.env.TELEGRAM_DATA_KEY!;
@@ -218,9 +221,14 @@ export function render(a: Access, b: Batch, rows: Row[], screen: Screen, voice: 
   } else if (name === 'field' && field) {
     lines.push(promptFor(field) + ' · ' + (index < 0 ? 'selección' : 'operación ' + (index + 1)));
     const info = current ?? selected[0]?.r;
-    const choices = info?.options[field] ?? [];
-    if (info?.suggestions[field]) lines.push('Sugerencia según historial · ' + info.suggestions[field]);
-    if (!choices.length) lines.push('Responde a este formulario con texto o audio.');
+    let choices = info?.options[field] ?? [];
+    if (index < 0 && field === 'account') {
+      choices = choices.filter(c => selected.every(({ r }) => r.options.account?.some(v => v.id === c.id)));
+    }
+    if (direct && current?.suggestions[field]) lines.push('Sugerencia según historial · ' + current.suggestions[field]);
+    if (!choices.length) lines.push(index < 0 && field === 'account'
+      ? 'No hay una cuenta compatible con toda la selección. Elige la cuenta de cada gasto por separado.'
+      : 'Responde a este formulario con texto o audio.');
     for (const c of choices.slice(page * 6, page * 6 + 6)) one(c.label, { op: 'pick', field, index, value: c.id });
     nav(6, choices.length);
     if (current && (current.op.fields[field] || current.op.ambiguous.includes(field)))
@@ -240,7 +248,8 @@ export function render(a: Access, b: Batch, rows: Row[], screen: Screen, voice: 
     one('Eliminar operación', { op: 'remove', index });
     back();
   } else {
-    lines.push(rows.length + ' operaciones · ' + selected.length + ' seleccionadas');
+    const count = (n: number, singular: string, plural: string) => n + ' ' + (n === 1 ? singular : plural);
+    lines.push(count(rows.length,'operación','operaciones') + ' · ' + count(selected.length,'seleccionada','seleccionadas'));
     const start = page * 4;
     for (const [n, row] of rows.entries()) {
       if (n < start || n >= start + 4) continue;
@@ -252,11 +261,24 @@ export function render(a: Access, b: Batch, rows: Row[], screen: Screen, voice: 
             ? (row.status ?? 'Consulta el estado en /mias')
             : details(row.r, !!a.preference?.compact) + (row.status ? '\n' + row.status : '')),
       );
-      if (isDraft(row))
+      if (isDraft(row)) {
         buttons.push([
           button((row.draft.selected ? '✓ ' : '○ ') + (n + 1), { op: 'toggle', index: n }),
           button('Editar ' + (n + 1), { op: 'edit', index: n }),
         ]);
+        const alternative = direct && row.r.suggestions.currency;
+        const quick = [];
+        if (row.r.values.kind === 'EXPENSE' && row.r.problems.includes('account')) {
+          quick.push(button(rows.length === 1 ? 'Elegir cuenta' : 'Cuenta ' + (n + 1), {op:'field', field:'account', index:n}));
+        }
+        if (alternative) {
+          lines.push('Tus últimos 3 gastos con este concepto fueron en ' + alternative + '.');
+          quick.push(button('Usar ' + alternative + (rows.length === 1 ? '' : ' en ' + (n + 1)), {
+            op:'pick', field:'currency', value:alternative, index:n,
+          }));
+        }
+        if (quick.length) buttons.push(quick);
+      }
     }
     nav(4, rows.length);
     if (selected.length) lines.push(totals(selected));

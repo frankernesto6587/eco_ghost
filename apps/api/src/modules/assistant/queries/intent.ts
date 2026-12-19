@@ -5,11 +5,12 @@ import { object } from '../configuration';
 import { cents, normalize } from '../operations';
 import { currency } from '../capabilities';
 import { Clarify, current, parsePeriod, Period, previous, removePeriod, validPeriod } from './period';
+import { perUnit, purchaseQuestion, purchaseSubject } from './purchase-question';
 
 const kinds = [
   'spend', 'income', 'summary', 'largest', 'breakdown', 'trend', 'recurring', 'quality',
   'budget', 'habits', 'saving', 'accounts', 'opening', 'negative', 'wealth', 'debts', 'owed', 'owing',
-  'exchange', 'transfer', 'rate', 'queue', 'movements', 'simSpend', 'simPay', 'simReduce', 'simFx',
+  'exchange', 'transfer', 'rate', 'queue', 'movements', 'purchase', 'simSpend', 'simPay', 'simReduce', 'simFx',
 ] as const;
 export type Kind = typeof kinds[number];
 const keys = ['category', 'except', 'account', 'tag', 'project', 'author', 'person'] as const;
@@ -27,12 +28,12 @@ export type Filters = Partial<Record<Key, string>> & {
 };
 export type Query = {
   kind: Kind; range: Period; dated: boolean; filters: Filters;
-  compare?: Period; amount?: number; percent?: number; rate?: string; target?: string;
+  compare?: Period; amount?: number; percent?: number; rate?: string; target?: string; subject?: string;
+  purchaseRef?: { id: string; version: number; offset: number; length: number };
 };
-export type Context = Pick<Query, 'kind' | 'range' | 'dated' | 'filters'>;
+export type Context = Pick<Query, 'kind' | 'range' | 'dated' | 'filters' | 'purchaseRef'>;
 
 const coin = /\b(usd|dolar(?:es)?|fulas?|eur|euros?|cup|mn|pesos cubanos|pesos?|moneda nacional|mlc|usdt)\b/g;
-const coinCode = (s: string) => /^pesos?$/.test(s) ? 'MN' : currency(s);
 export const cleaned = (raw: string) => normalize(raw).replace(/^\/ia(?:@\w+)?\s+/, '')
   .replace(/[¿?¡!;]/g, '').replace(/\.$/, '').trim()
   // Algunos transcriptores unen «gasté en». Restringir a la pregunta directa de lectura.
@@ -43,7 +44,7 @@ const short = /^(?:mis? |los |las )?(?:saldos?|balances?|disponible|resumen|patr
 const opening = /\b(?:amanec(?:i|imos|er|io)|(?:inicio|empezar|comenzar|principio|abrir) (?:del|el) dia|saldo (?:de )?(?:apertura|inicial)|(?:sin contar|no (?:me )?cuentes) (?:las? |los? )?(?:operaciones|movimientos|gastos) .*hoy|registrad[oa]s? hoy .*no (?:los? |las? )?cuentes)\b/;
 export function potential(s: string) {
   return !!s && !/^(?:aprueba|rechaza|registra|anota|agrega|corrige|paga|edita|guarda|borra)\b/.test(s) &&
-    (read.test(s) || short.test(s) || follow.test(s) || opening.test(s));
+    (read.test(s) || short.test(s) || follow.test(s) || opening.test(s) || purchaseQuestion(s));
 }
 
 function classify(s: string, prior?: Context): Kind | undefined {
@@ -68,6 +69,7 @@ function classify(s: string, prior?: Context): Kind | undefined {
   if (/calidad|sin categorizar|sin categoria/.test(s)) return 'quality';
   if (/ahorrar|recortar|reducir|reduccion|oportunidades/.test(s)) return 'saving';
   if (/tasa|compre (?:dolares|usd|euros|eur|mlc|usdt|pesos|mn)/.test(s)) return 'rate';
+  if (purchaseQuestion(s)) return 'purchase';
   if (/\b(cambios?|cambie|cambiado|divisas?)\b/.test(s)) return 'exchange';
   if (/transfer\w+|traspasos?/.test(s)) return 'transfer';
   if (/tendencia|evolu\w*|grafico/.test(s)) return 'trend';
@@ -99,7 +101,15 @@ export function context(value: unknown): Context | undefined {
     else if (k === 'group' && (v === 'account' || v === 'author' || v === 'project')) filters.group = v;
     else return;
   }
-  return { range, filters, kind: value.kind as Kind, dated: value.dated };
+  const result: Context = { range, filters, kind: value.kind as Kind, dated: value.dated };
+  const ref = value.purchaseRef;
+  if (result.kind === 'purchase' && object(ref) && typeof ref.id === 'string' && ref.id.length <= 128 &&
+      typeof ref.version === 'number' && Number.isSafeInteger(ref.version) && ref.version > 0 &&
+      typeof ref.offset === 'number' && Number.isSafeInteger(ref.offset) && ref.offset >= 0 &&
+      typeof ref.length === 'number' && Number.isSafeInteger(ref.length) && ref.length > 0 && ref.length <= 101) {
+    result.purchaseRef = {id:ref.id,version:ref.version,offset:ref.offset,length:ref.length};
+  }
+  return result;
 }
 
 const markers: Record<string, Key> = {
@@ -139,6 +149,7 @@ function entities(text: string, catalog: Catalog, aliases: unknown, kind: Kind, 
   if (kind === 'opening') s = s.replace(/(?:sin(?: contar)?|no (?:me )?cuentes) (?:las? |los? )?(?:operaciones|movimientos|gastos)(?: registrad[oa]s)?/g,'')
     .replace(opening,'').replace(/\s+/g,' ').trim();
   if (kind === 'breakdown') s = s.replace(/\bpor (?:(?:sub)?categorias?|cuentas?|usuarios?|autor(?:es)?|proyectos?)\b/g, ' ');
+  if (kind === 'accounts') s = s.replace(/\b(?:de |por )?cada cuenta\b/g,' ').trim();
   s = s.replace(/,\s+/g,' ');
   const parts = [...s.matchAll(marker)];
   for (let i = 0; i < parts.length; i++) {
@@ -185,7 +196,9 @@ function openingDates(s: string, now: Date) {
 
 export function plan(s: string, now: Date, catalog: Catalog, aliases: unknown, last?: Context): Query | null {
   if (!potential(s)) return null;
-  const prior = follow.test(s) && !/^con cuanto/.test(s) ? last : undefined;
+  const prior = purchaseQuestion(s)
+    ? (last?.kind === 'purchase' && (perUnit.test(s) || /^y /.test(s)) ? last : undefined)
+    : follow.test(s) && !/^con cuanto/.test(s) ? last : undefined;
   const kind = classify(s, prior);
   if (!kind) {
     if (follow.test(s) && !last && !/\d/.test(s)) throw new Clarify('Indica la consulta completa para iniciar o recuperar el contexto.');
@@ -211,12 +224,20 @@ export function plan(s: string, now: Date, catalog: Catalog, aliases: unknown, l
   } else delete filters.group;
   const q: Query = { kind, range, dated: !!span || !!prior?.dated, filters };
   if (compare) q.compare = against ?? previous(range);
-  const coins = [...s.matchAll(coin)].map(m => coinCode(m[0]));
+  const coins = [...s.matchAll(coin)].map(m => currency(m[0]));
   const [first, target] = [...new Set(coins)];
   if (/\b(?:pesos?|fulas?|dolares?|euros?) (?!cubanos\b)(?:mexicanos|dominicanos|canadienses|argentinos|chilenos|colombianos)\b/.test(s) ||
       /\b(?:cad|mxn|brl|gbp|btc|cny|rub|cop|ars)\b/.test(s)) throw new Clarify('Indica una moneda de Eco, por ejemplo MN, USD o EUR.');
   if (first) filters.currency = first;
   if (target && kind !== 'simFx') throw new Clarify('Consulta una moneda por vez o quita el filtro para verlas separadas.');
+  if (kind === 'purchase') {
+    if (purchaseQuestion(s)) q.subject = purchaseSubject(s.replace(coin, ' ').split(marker)[0]);
+    if (!q.subject) {
+      if (!prior?.purchaseRef) throw new Clarify('Repite el nombre de la compra y el período que quieres consultar.');
+      q.purchaseRef = prior.purchaseRef;
+    }
+    filters.side = 'EXPENSE';
+  }
   if (kind === 'queue') {
     if ((/rechaz/.test(s) && /pendient/.test(s)) || /\baprobadas?\b/.test(s)) {
       throw new Clarify('Elige un solo estado, pendiente, rechazado o aprobado.');

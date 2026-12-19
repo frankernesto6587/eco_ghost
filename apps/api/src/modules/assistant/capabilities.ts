@@ -2,7 +2,7 @@ import { HttpException, Injectable } from '@nestjs/common';
 import { ApprovalKind, categoryFits } from '@ecoghost/shared';
 import { DebtType, TransactionType } from '@prisma/client';
 import { dayKey } from '../../common/date-range.util';
-import { COUNTED, ENTRY_HEAD } from '../../common/tx-filters';
+import { COUNTED, ENTRY_HEAD, flowWhere } from '../../common/tx-filters';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AddPaymentDto, CreateDebtDto } from '../debts/dto';
 import { DebtsService } from '../debts/debts.service';
@@ -93,7 +93,7 @@ export const capabilities: Record<ApprovalKind, Capability> = {
 };
 export function currency(raw: string) {
   const s = normalize(raw);
-  if (['cup', 'mn', 'pesos cubanos', 'moneda nacional'].includes(s)) return 'MN';
+  if (['cup', 'mn', 'peso', 'pesos', 'peso cubano', 'pesos cubanos', 'moneda nacional'].includes(s)) return 'MN';
   if (['usd', 'dolar', 'dolares', 'fula', 'fulas'].includes(s)) return 'USD';
   if (['eur', 'euro', 'euros'].includes(s)) return 'EUR';
   return s.toUpperCase();
@@ -106,6 +106,7 @@ export type Resolved = {
   options: Partial<Record<Field, Choice[]>>;
   problems: Field[];
   suggestions: Values;
+  defaultCurrency?: string;
   warning?: string;
   amount?: number;
   toAmount?: number;
@@ -133,6 +134,55 @@ export function operationOf(data: unknown): Operation {
   return op;
 }
 
+function expenseCurrency(
+  r: Resolved,
+  accounts: Choice[],
+  history: { accountId: string }[],
+  defaultAccountId?: string | null,
+) {
+  const { op, values, origin, display, suggestions } = r;
+  const active = new Map(accounts.map((account) => [account.id, account]));
+  const missingAccount = origin.account === 'faltante' && !op.confirmed.includes('account');
+  const unmentioned = !op.fields.currency && !op.confirmed.includes('currency') && !op.ambiguous.includes('currency');
+  // /cuenta aporta sólo la moneda. No se modifica la evidencia ni se completa la cuenta del borrador.
+  if (
+    !op.document &&
+    missingAccount &&
+    unmentioned &&
+    defaultAccountId &&
+    !op.fields.toCurrency &&
+    !op.ambiguous.includes('toCurrency')
+  ) {
+    const code = active.get(defaultAccountId)?.currency;
+    if (code) {
+      r.defaultCurrency = values.currency = display.currency = code;
+      origin.currency = 'inferido';
+      // Exigir tres coincidencias consecutivas del concepto, sin saltar cuentas inactivas.
+      const recent = history.slice(0, 3).map((h) => active.get(h.accountId)?.currency);
+      const alternative = recent[0];
+      if (alternative && alternative !== code && recent.length === 3 && recent.every((c) => c === alternative)) {
+        suggestions.currency = alternative;
+      }
+    }
+  }
+  if (values.currency) {
+    const compatible = accounts.filter((c) => c.currency === values.currency);
+    r.options.account = unmentioned
+      ? [...compatible, ...accounts.filter((c) => c.currency !== values.currency)]
+      : compatible;
+  }
+  if (missingAccount && origin.currency !== 'ambiguo') {
+    for (const row of history) {
+      const previous = active.get(row.accountId);
+      if (previous && (!values.currency || previous.currency === values.currency)) {
+        suggestions.account = previous.label;
+        origin.account = 'sugerido';
+        break;
+      }
+    }
+  }
+}
+
 @Injectable()
 export class FinancialCapabilities {
   constructor(
@@ -143,7 +193,7 @@ export class FinancialCapabilities {
 
   async entities(a: Access) {
     const { orgId, userId } = a;
-    const [accounts, categories, debts, projects, tags, history] = await Promise.all([
+    const [accounts, categories, debts, projects, tags, history, organization] = await Promise.all([
       this.db.account.findMany({ where: { orgId, isActive: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }),
       this.db.category.findMany({
         where: { orgId, isAdjustment: false },
@@ -157,13 +207,22 @@ export class FinancialCapabilities {
       this.db.project.findMany({ where: { orgId, status: 'ACTIVE' }, orderBy: { name: 'asc' } }),
       this.db.tag.findMany({ where: { orgId }, orderBy: { name: 'asc' } }),
       this.db.transaction.findMany({
-        where: { orgId, createdBy: userId, ...COUNTED, ...ENTRY_HEAD },
-        orderBy: { date: 'desc' },
+        where: {
+          orgId, createdBy: userId, ...COUNTED, ...ENTRY_HEAD,
+          // Préstamos y ajustes contables no son hábitos de consumo.
+          AND: { OR: [{ type: { not: 'EXPENSE' } }, flowWhere()] },
+        },
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
         take: 250,
         select: { amount: true, accountId: true, date: true, type: true, categoryId: true, description: true },
       }),
+      this.db.organization.findUnique({ where: { id: orgId }, select: { defaultAccountId: true } }),
     ]);
-    return { accounts, categories, debts, projects, tags, history, aliases: aliases(a.preference?.aliases ?? {}) };
+    return {
+      accounts, categories, debts, projects, tags, history,
+      defaultAccountId: organization?.defaultAccountId,
+      aliases: aliases(a.preference?.aliases ?? {}),
+    };
   }
 
   resolve(op: Operation, e: Awaited<ReturnType<FinancialCapabilities['entities']>>, at: Date): Resolved {
@@ -208,8 +267,9 @@ export class FinancialCapabilities {
     }));
     options.tag = optionsOf(e.tags);
     options.project = optionsOf(e.projects);
-    const history = op.fields.description
-      ? e.history.filter((h) => h.type === kind && normalize(h.description) === normalize(op.fields.description!))
+    const concept = op.fields.description && !op.ambiguous.includes('description') && normalize(op.fields.description);
+    const history = concept
+      ? e.history.filter((h) => h.type === kind && normalize(h.description) === concept)
       : [];
     const missing = (f: Field, o: Origin) => {
       if (!problems.includes(f)) problems.push(f);
@@ -232,8 +292,10 @@ export class FinancialCapabilities {
           origin.date = 'inferido';
         } else if (required || op.ambiguous.includes(field)) {
           missing(field, op.ambiguous.includes(field) ? 'ambiguo' : 'faltante');
-          const previous =
-            field === 'account' ? history[0]?.accountId : field === 'category' ? history[0]?.categoryId : null;
+          // Para el gasto se busca una cuenta compatible después de resolver su moneda.
+          const previous = field === 'account' && kind !== 'EXPENSE'
+            ? history[0]?.accountId
+            : field === 'category' ? history[0]?.categoryId : null;
           const suggested = previous && options[field]?.find((c) => c.id === previous);
           if (suggested) {
             suggestions[field] = suggested.label;
@@ -260,7 +322,7 @@ export class FinancialCapabilities {
         );
         const single = matches.length === 1 ? matches[0] : undefined;
         value = single?.id;
-        if (single) display[field] = single.label;
+        if (single && !(isCurrency && op.ambiguous.includes(field))) display[field] = single.label;
         if (!confirmed && (alias || field === 'kind' || field === 'debtType')) origin[field] = 'inferido';
         if (!single && confirmed) display[field] = 'Ya no disponible';
       } else if (field === 'date' || field === 'dueDate') {
@@ -286,6 +348,7 @@ export class FinancialCapabilities {
         origin[code] = 'inferido';
       }
     }
+    if (values.kind === 'EXPENSE') expenseCurrency(result, accounts, history, e.defaultAccountId);
     if (values.debt && options.debt.find((d) => d.id === values.debt)?.currency !== values.currency && values.account)
       missing('account', 'ambiguo');
     if (values.account && values.toAccount) {

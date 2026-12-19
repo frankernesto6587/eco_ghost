@@ -1,6 +1,8 @@
 import { ApprovalKind } from '@ecoghost/shared';
 import { dayKey } from '../../common/date-range.util';
 import { object, valid } from './configuration';
+import { reviewExpenseConcept } from './expense-concept';
+import { checkCurrencyEvidence } from './currency-evidence';
 
 export const labels = {
   kind: 'Operación',
@@ -37,6 +39,7 @@ export interface Operation {
   fields: Values;
   confirmed: Field[];
   ambiguous: Field[];
+  document?: boolean;
   version: 1;
 }
 export function emptyOperation(): Operation {
@@ -246,13 +249,16 @@ export function parseInterpretation(input: unknown, text: string): Interpretatio
       }
       if (present) operation.fields[f] = fact.quote.trim();
     }
+    if (input.intent === 'NEW') reviewExpenseConcept(operation, text);
     return { target: row.target, operation };
   });
+  checkCurrencyEvidence(operations, text, normalize);
   return { intent: input.intent as Interpretation['intent'], operations };
 }
 
 export function mergeFields(base: Operation, patch: Operation, at: Date): Operation {
   const out = structuredClone(base);
+  if (patch.document) out.document = true;
   if (patch.fields.kind && base.fields.kind && patch.fields.kind !== base.fields.kind) {
     for (const key of [
       'category',

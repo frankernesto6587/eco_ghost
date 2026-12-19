@@ -21,8 +21,9 @@ const MONEY_KEYS = [
   'approvals',
 ] as const;
 
-export function invalidateMoneyQueries(queryClient: QueryClient) {
+export function invalidateMoneyQueries(queryClient: QueryClient, includeApprovals = true) {
   for (const key of MONEY_KEYS) {
+    if (!includeApprovals && key === 'approvals') continue;
     queryClient.invalidateQueries({ queryKey: [key] });
   }
 }

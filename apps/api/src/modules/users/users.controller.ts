@@ -35,7 +35,7 @@ export class UsersController {
   }
 
   @Post('telegram-link')
-  @ApiOperation({ summary: 'Generate a 6-digit code to link Telegram account' })
+  @ApiOperation({ summary: 'Generate a one-time private Telegram linking code' })
   generateTelegramLink(@CurrentUser('id') userId: string) {
     return this.usersService.generateTelegramLinkToken(userId);
   }

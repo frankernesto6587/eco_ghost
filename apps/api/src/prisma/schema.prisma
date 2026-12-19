@@ -87,6 +87,10 @@ enum ProjectStatus {
 // ─── Auth & Users ────────────────────────────────────────────────────
 
 model User {
+  assistantPrivateRoute AssistantRoute?
+  assistantInsights AssistantInsight[]
+  assistantContexts AssistantContext[]
+  assistantAlerts AssistantAlert[]
   id           String       @id @default(cuid())
   email        String       @unique
   name         String
@@ -136,6 +140,10 @@ model TelegramLinkToken {
 // ─── Organizations & Members ─────────────────────────────────────────
 
 model Organization {
+  assistantProposals AssistantProposal[]
+  assistantInsights AssistantInsight[]
+  assistantContexts AssistantContext[]
+  assistantAlerts AssistantAlert[]
   id                   String    @id @default(cuid())
   name                 String
   slug                 String    @unique
@@ -158,6 +166,13 @@ model Organization {
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
 
+  assistantRoutes AssistantRoute[]
+  assistantSettings AssistantSettings?
+  assistantCredential AssistantCredential?
+  assistantPreferences AssistantPreference[]
+  assistantBatches AssistantBatch[]
+  assistantInputs AssistantInput[]
+  assistantUsage AssistantUsage[]
   members       OrgMember[]
   accounts      Account[]
   transactions  Transaction[]
@@ -247,6 +262,12 @@ model Transaction {
   deletedAt    DateTime?
   deleteReason String?
   source       String?
+  /// El servidor marca ambas piernas. Solo la cabecera lleva la clave de reintento.
+  aiAssisted Boolean @default(false)
+  aiOperationId String? @unique
+  telegramExpenseId String? @unique
+  version Int @default(1)
+  correctionRequested Boolean @default(false)
 
   /// Sin valor por defecto a proposito: cada sitio que crea movimientos tiene
   /// que decidir el estado (el compilador avisa si se olvida).
@@ -329,6 +350,7 @@ model Debt {
   deletedAt      DateTime?
   /// Una deuda nueva de quien no puede aprobar espera como su movimiento inicial.
   approvalStatus TransactionStatus @default(APPROVED)
+  aiAssisted Boolean @default(false)
 
   orgId        String
   org          Organization  @relation(fields: [orgId], references: [id], onDelete: Cascade)
@@ -583,4 +605,288 @@ model AuditLog {
   @@index([orgId, entityId])
   @@index([orgId, createdAt])
   @@map("audit_logs")
+}
+
+model TelegramInbox {
+  id String @id @default(cuid())
+  updateId BigInt @unique
+  payload Json
+  chatId BigInt?
+  threadId Int?
+  telegramId BigInt?
+  state String @default("QUEUED")
+  attempts Int @default(0)
+  availableAt DateTime @default(now())
+  leaseUntil DateTime?
+  leaseId String?
+  lastError String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([state,availableAt])
+  @@index([chatId,threadId,telegramId,state])
+  @@map("telegram_inbox")
+}
+
+model TelegramExpenseDraft {
+  id String @id @default(cuid())
+  orgId String
+  userId String
+  telegramId BigInt
+  chatId BigInt
+  threadId Int?
+  messageId Int
+  botMessageId Int?
+  accountId String
+  categoryId String?
+  amount Int
+  description String
+  currency String
+  accountName String
+  state String @default("CONFIRM")
+  version Int @default(0)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([chatId,messageId])
+  @@unique([chatId,botMessageId])
+  @@index([expiresAt])
+  @@map("telegram_expense_drafts")
+}
+
+model TelegramPairingToken {
+  id String @id @default(cuid())
+  orgId String
+  userId String
+  digest String @unique
+  expiresAt DateTime
+  @@map("telegram_pairing_tokens")
+}
+
+model TelegramOutbox {
+  id String @id @default(cuid())
+  orgId String
+  entryId String
+  attempts Int @default(0)
+  availableAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  @@index([availableAt])
+  @@map("telegram_outbox")
+}
+
+model AssistantRoute {
+  alerts AssistantAlert[]
+  id String @id @default(cuid())
+  orgId String
+  org Organization @relation(fields:[orgId],references:[id],onDelete:Cascade)
+  chatId BigInt
+  threadId Int @default(0)
+  /// El propietario debe activar expresamente la escucha dedicada de este tema.
+  dedicated Boolean @default(false)
+  /// Sólo la persona vinculada puede usar su chat directo con el bot.
+  privateUserId String? @unique
+  privateUser User? @relation(fields:[privateUserId],references:[id],onDelete:Cascade)
+  activatedAt DateTime @default(now())
+  @@unique([chatId,threadId])
+  @@index([orgId])
+  @@map("assistant_routes")
+}
+
+model AssistantCredential {
+  orgId String @id
+  org Organization @relation(fields:[orgId],references:[id],onDelete:Cascade)
+  version String @default(uuid()) @db.Uuid
+  ciphertext String
+  updatedAt DateTime @updatedAt
+  @@map("assistant_credentials")
+}
+
+model AssistantSettings {
+  orgId String @id
+  org Organization @relation(fields:[orgId],references:[id],onDelete:Cascade)
+  enabled Boolean @default(false)
+  providers Json
+  monthlyLimitMicros Int
+  dailyLimit Int
+  expiryHours Int
+  retentionHours Int
+  allowedUsers String[]
+  updatedAt DateTime @updatedAt
+  @@map("assistant_settings")
+}
+
+model AssistantPreference {
+  id String @id @default(cuid())
+  orgId String
+  org Organization @relation(fields:[orgId],references:[id],onDelete:Cascade)
+  userId String
+  consentAt DateTime?
+  consentScope String?
+  compact Boolean @default(false)
+  aliases Json @default("{}")
+  @@unique([orgId,userId])
+  @@map("assistant_preferences")
+}
+
+model AssistantInput {
+  id String @id @default(cuid())
+  orgId String
+  org Organization @relation(fields:[orgId],references:[id],onDelete:Cascade)
+  userId String
+  chatId BigInt
+  threadId Int
+  messageId Int
+  replyTo Int?
+  audioRef String?
+  documentRef String?
+  transcript String?
+  extraction String?
+  state String @default("RECEIVED")
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  drafts AssistantDraft[]
+  @@unique([chatId,messageId])
+  @@index([expiresAt])
+  @@index([orgId,userId])
+  @@map("assistant_inputs")
+}
+
+model AssistantBatch {
+  id String @id @default(cuid())
+  orgId String
+  org Organization @relation(fields:[orgId],references:[id],onDelete:Cascade)
+  userId String
+  chatId BigInt
+  threadId Int
+  messageId Int?
+  version Int @default(1)
+  state String @default("ACTIVE")
+  screen Json @default("{}")
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  drafts AssistantDraft[]
+  @@unique([chatId,messageId])
+  @@index([orgId,userId,chatId,threadId])
+  @@index([expiresAt])
+  @@map("assistant_batches")
+}
+
+model AssistantDraft {
+  id String @id @default(cuid())
+  inputId String
+  input AssistantInput @relation(fields:[inputId],references:[id],onDelete:Cascade)
+  position Int
+  batchId String
+  batch AssistantBatch @relation(fields:[batchId],references:[id],onDelete:Cascade)
+  data Json
+  state String @default("DRAFT")
+  selected Boolean @default(true)
+  entryId String? @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([inputId,position])
+  @@index([batchId])
+  @@map("assistant_drafts")
+}
+
+model AssistantUsage {
+  id String @id @default(cuid())
+  orgId String
+  org Organization @relation(fields:[orgId],references:[id],onDelete:Cascade)
+  userId String
+  inputId String
+  stage String
+  model String
+  units Int
+  costMicros Int
+  elapsedMs Int?
+  error String?
+  createdAt DateTime @default(now())
+  @@index([orgId,createdAt])
+  @@map("assistant_usage")
+}
+
+model AssistantContext {
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  org Organization @relation(fields:[orgId],references:[id],onDelete:Cascade)
+  id String @id @default(cuid())
+  orgId String
+  userId String
+  chatId BigInt
+  threadId Int
+  filters Json
+  version Int @default(1)
+  expiresAt DateTime
+  @@unique([orgId,userId,chatId,threadId])
+  @@map("assistant_contexts")
+}
+
+model AssistantInsight {
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  org Organization @relation(fields:[orgId],references:[id],onDelete:Cascade)
+  id String @id @default(cuid())
+  orgId String
+  userId String
+  inputId String
+  kind String
+  event String
+  version String
+  durationMs Int
+  createdAt DateTime @default(now())
+  @@unique([inputId,kind,event])
+  @@index([orgId,createdAt])
+  @@map("assistant_insights")
+}
+
+model AssistantProposal {
+  org Organization @relation(fields:[orgId],references:[id],onDelete:Cascade)
+  id String @id @default(cuid())
+  orgId String
+  code String
+  status String @default("OPEN")
+  count Int @default(1)
+  updatedAt DateTime @updatedAt
+  @@unique([orgId,code])
+  @@map("assistant_proposals")
+}
+
+model AssistantAlert {
+  route AssistantRoute @relation(fields:[routeId],references:[id],onDelete:Cascade)
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  org Organization @relation(fields:[orgId],references:[id],onDelete:Cascade)
+  id String @id @default(cuid())
+  orgId String
+  userId String
+  routeId String
+  telegramId BigInt
+  definition String
+  fingerprint String
+  enabled Boolean @default(true)
+  version Int @default(1)
+  nextAt DateTime
+  lastCheckedAt DateTime?
+  lastSentAt DateTime?
+  lastMatch String?
+  lastError String?
+  leaseId String?
+  leaseUntil DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deliveries AssistantAlertDelivery[]
+  @@unique([orgId,userId,fingerprint])
+  @@index([enabled,nextAt])
+  @@map("assistant_alerts")
+}
+
+model AssistantAlertDelivery {
+  id String @id @default(cuid())
+  alertId String
+  alert AssistantAlert @relation(fields:[alertId],references:[id],onDelete:Cascade)
+  scheduledAt DateTime
+  state String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([alertId,scheduledAt])
+  @@map("assistant_alert_deliveries")
 }

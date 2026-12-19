@@ -4,7 +4,8 @@ import * as dayjs from 'dayjs';
 import { PrismaService } from '../../prisma/prisma.service';
 import { computeAccountBalances } from '../../common/account-balance.util';
 import { currentMonth, dayKey, monthKey, resolveMonth } from '../../common/date-range.util';
-import { COUNTED, PENDING_LIVE } from '../../common/tx-filters';
+import { lockLedger } from '../../common/period-lock.util';
+import { COUNTED, PENDING_LIVE, countedSql } from '../../common/tx-filters';
 import { EngineEvent, RateFn, microsToCents, roundDiv, valuate } from './fifo-engine';
 import { rateMicros } from './rates.service';
 
@@ -50,67 +51,73 @@ export class ValuationService {
     return org;
   }
 
-  /** Cambia si cambia cualquier movimiento, tasa o la moneda de estadisticas (y una vez al dia). */
-  private async fingerprint(orgId: string, reportCurrency: string, closedThrough: string | null): Promise<string> {
+  /** Cambia si cambia un movimiento aprobado, tasa o la moneda de estadisticas (y una vez al dia). */
+  private async fingerprint(orgId: string, reportCurrency: string, closedThrough: string | null, db: Prisma.TransactionClient = this.prisma): Promise<string> {
     const [[tx], [rates], [overrides]] = await Promise.all([
-      this.prisma.$queryRaw<{ n: bigint; m: Date | null }[]>`SELECT count(*) AS n, max("updatedAt") AS m FROM "transactions" WHERE "orgId" = ${orgId}`,
-      this.prisma.$queryRaw<{ n: bigint; m: Date | null }[]>`SELECT count(*) AS n, max("fetchedAt") AS m FROM "reference_rates"`,
-      this.prisma.$queryRaw<{ n: bigint; m: Date | null }[]>`SELECT count(*) AS n, max("updatedAt") AS m FROM "rate_overrides" WHERE "orgId" = ${orgId}`,
+      db.$queryRaw<{ n: bigint; m: Date | null }[]>`SELECT count(*) AS n, max("updatedAt") AS m FROM "transactions" t WHERE t."orgId" = ${orgId} AND ${countedSql()}`,
+      db.$queryRaw<{ n: bigint; m: Date | null }[]>`SELECT count(*) AS n, max("fetchedAt") AS m FROM "reference_rates"`,
+      db.$queryRaw<{ n: bigint; m: Date | null }[]>`SELECT count(*) AS n, max("updatedAt") AS m FROM "rate_overrides" WHERE "orgId" = ${orgId}`,
     ]);
     // El dia de hoy entra porque "hoy" y "ayer" usan la ultima tasa como estimada.
     return [ENGINE_VERSION, reportCurrency, closedThrough ?? '', tx.n, tx.m?.getTime(), rates.n, rates.m?.getTime(), overrides.n, overrides.m?.getTime(), dayKey(new Date())].join('|');
   }
 
   /** Recalculo completo de una organizacion, con un bloqueo para que no corran dos a la vez. */
-  async recompute(orgId: string, reportCurrency: string, fingerprint?: string) {
+  async recompute(orgId: string, _reportCurrency: string, fingerprint?: string) {
     const started = Date.now();
-    await this.prisma.$transaction(
-      async (db) => {
-        await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'fx:' + orgId}))`;
-        const current = await db.organization.findUniqueOrThrow({ where: { id: orgId }, select: { valuationFingerprint: true, closedThrough: true } });
-        const fp = fingerprint ?? (await this.fingerprint(orgId, reportCurrency, current.closedThrough));
-        if (fingerprint && current.valuationFingerprint === fp) return; // otro lo hizo mientras esperabamos
-
-        const events = await this.loadEvents(db, orgId);
-        const rate = await this.rateFn(db, orgId);
-        const r = valuate(events, rate, reportCurrency, current.closedThrough);
-
-        // Lo que no esta aprobado o se borro deja de tener valor.
-        await db.$executeRaw`UPDATE "transactions"
-          SET "reportAmount" = NULL, "marketAmount" = NULL, "valuationStatus" = NULL, "fxResult" = NULL, "fxExchange" = NULL, "fxHolding" = NULL
-          WHERE "orgId" = ${orgId} AND ("reportAmount" IS NOT NULL OR "marketAmount" IS NOT NULL OR "valuationStatus" IS NOT NULL OR "fxResult" IS NOT NULL)`;
-        const rows = [...r.tx.entries()];
-        for (let i = 0; i < rows.length; i += 500) {
-          const chunk = rows.slice(i, i + 500);
-          // SQL a mano para no tocar updatedAt (si no, la huella cambiaria sola).
-          await db.$executeRaw`UPDATE "transactions" AS t SET
-              "reportAmount" = v.ra, "marketAmount" = v.ma, "valuationStatus" = v.vs::"ValuationStatus",
-              "fxResult" = v.fx, "fxExchange" = v.fe, "fxHolding" = v.fh
-            FROM (VALUES ${Prisma.join(
-              chunk.map(([id, v]) => Prisma.sql`(${id}, ${v.reportAmount}::int, ${v.marketAmount}::int, ${v.status}, ${v.fxResult}::int, ${v.fxExchange}::int, ${v.fxHolding}::int)`),
-            )}) AS v(id, ra, ma, vs, fx, fe, fh)
-            WHERE t."id" = v.id`;
-        }
-
-        await db.fxAllocation.deleteMany({ where: { orgId } });
-        await db.fxLot.deleteMany({ where: { orgId } });
-        if (r.lots.length) await db.fxLot.createMany({ data: r.lots.map((l) => ({ ...l, orgId })) });
-        if (r.allocations.length) await db.fxAllocation.createMany({ data: r.allocations.map((a) => ({ ...a, orgId })) });
-
-        const issues: Issues = {
-          missingRates: r.missingRates,
-          openDeficits: Object.fromEntries([...r.openDeficits].map(([c, d]) => [c, { qty: d.qty, estMicros: d.estMicros?.toString() ?? null }])),
-          mismatch: Object.fromEntries(r.mismatch),
-        };
-        if (r.mismatch.size) this.logger.error(`Valoracion ${orgId}: la bolsa no cuadra con los saldos ${JSON.stringify(issues.mismatch)}`);
-        await db.organization.update({
-          where: { id: orgId },
-          data: { valuationFingerprint: fp, valuedAt: new Date(), valuationIssues: issues as unknown as Prisma.InputJsonValue },
-        });
-      },
-      { timeout: 60_000 },
-    );
+    await this.prisma.$transaction(async (db) => {
+      await lockLedger(db, orgId, true);
+      const current = await db.organization.findUniqueOrThrow({ where: { id: orgId } });
+      await this.recomputeLocked(db, current, !fingerprint);
+    }, { timeout: 60_000 });
     this.logger.log(`Valoracion ${orgId} recalculada en ${Date.now() - started} ms`);
+  }
+
+  /** La huella y los eventos deben corresponder al mismo corte del libro. */
+  private async recomputeLocked(
+    db: Prisma.TransactionClient,
+    current: { id: string; closedThrough: string | null; reportCurrency: string; valuationFingerprint: string | null },
+    force = false,
+  ) {
+    const { id: orgId, reportCurrency } = current;
+    const fp = await this.fingerprint(orgId, reportCurrency, current.closedThrough, db);
+    if (!force && current.valuationFingerprint === fp) return;
+    const events = await this.loadEvents(db, orgId);
+    const rate = await this.rateFn(db, orgId);
+    const r = valuate(events, rate, reportCurrency, current.closedThrough);
+
+    // Lo que no esta aprobado o se borro deja de tener valor.
+    await db.$executeRaw`UPDATE "transactions"
+      SET "reportAmount" = NULL, "marketAmount" = NULL, "valuationStatus" = NULL, "fxResult" = NULL, "fxExchange" = NULL, "fxHolding" = NULL
+      WHERE "orgId" = ${orgId} AND ("reportAmount" IS NOT NULL OR "marketAmount" IS NOT NULL OR "valuationStatus" IS NOT NULL OR "fxResult" IS NOT NULL)`;
+    const rows = [...r.tx.entries()];
+    for (let i = 0; i < rows.length; i += 500) {
+      const chunk = rows.slice(i, i + 500);
+      // SQL a mano para no tocar updatedAt (si no, la huella cambiaria sola).
+      await db.$executeRaw`UPDATE "transactions" AS t SET
+          "reportAmount" = v.ra, "marketAmount" = v.ma, "valuationStatus" = v.vs::"ValuationStatus",
+          "fxResult" = v.fx, "fxExchange" = v.fe, "fxHolding" = v.fh
+        FROM (VALUES ${Prisma.join(
+          chunk.map(([id, v]) => Prisma.sql`(${id}, ${v.reportAmount}::int, ${v.marketAmount}::int, ${v.status}, ${v.fxResult}::int, ${v.fxExchange}::int, ${v.fxHolding}::int)`),
+        )}) AS v(id, ra, ma, vs, fx, fe, fh)
+        WHERE t."id" = v.id`;
+    }
+
+    await db.fxAllocation.deleteMany({ where: { orgId } });
+    await db.fxLot.deleteMany({ where: { orgId } });
+    if (r.lots.length) await db.fxLot.createMany({ data: r.lots.map((l) => ({ ...l, orgId })) });
+    if (r.allocations.length) await db.fxAllocation.createMany({ data: r.allocations.map((a) => ({ ...a, orgId })) });
+
+    const issues: Issues = {
+      missingRates: r.missingRates,
+      openDeficits: Object.fromEntries([...r.openDeficits].map(([c, d]) => [c, { qty: d.qty, estMicros: d.estMicros?.toString() ?? null }])),
+      mismatch: Object.fromEntries(r.mismatch),
+    };
+    if (r.mismatch.size) this.logger.error(`Valoracion ${orgId}: la bolsa no cuadra con los saldos ${JSON.stringify(issues.mismatch)}`);
+    await db.organization.update({
+      where: { id: orgId },
+      data: { valuationFingerprint: fp, valuedAt: new Date(), valuationIssues: issues as unknown as Prisma.InputJsonValue },
+    });
   }
 
   /** Movimientos que cuentan, como entradas del motor (un par = una entrada). */
@@ -187,37 +194,43 @@ export class ValuationService {
    * tasa: lo que se cierra tiene que estar completo.
    */
   async closeMonth(orgId: string, userId: string, month: string) {
-    const cfg = await this.ensureFresh(orgId);
     if (month >= currentMonth()) throw new BadRequestException('Solo se cierran meses ya terminados');
-    if (cfg.closedThrough && month <= cfg.closedThrough) return this.closures(orgId);
     const end = resolveMonth(month).to;
-    const [pending, missing] = await Promise.all([
-      this.prisma.transaction.count({ where: { orgId, ...PENDING_LIVE, date: { lt: end } } }),
-      cfg.valuationEnabled
-        ? this.prisma.transaction.count({ where: { orgId, ...COUNTED, valuationStatus: 'MISSING_RATE', date: { lt: end } } })
-        : 0,
-    ]);
-    if (pending) throw new ConflictException(`Hay ${pending} movimientos por aprobar hasta ${month}: apruébalos o recházalos antes de cerrar`);
-    if (missing) throw new ConflictException(`Hay ${missing} movimientos sin valorar por falta de tasa hasta ${month}: pon esas tasas antes de cerrar`);
-    await this.prisma.organization.update({ where: { id: orgId }, data: { closedThrough: month } });
-    await this.prisma.auditLog.create({
-      data: { action: 'CLOSE_MONTH', entity: 'Organization', entityId: orgId, metadata: { month, previous: cfg.closedThrough }, userId, orgId },
-    });
-    return this.closures(orgId);
+    return this.prisma.$transaction(async (tx) => {
+      await lockLedger(tx, orgId, true);
+      const cfg = await tx.organization.findUniqueOrThrow({ where: { id: orgId } });
+      if (cfg.closedThrough && month <= cfg.closedThrough) return { closedThrough: cfg.closedThrough };
+      const pending = await tx.transaction.count({ where: { orgId, ...PENDING_LIVE, date: { lt: end } } });
+      if (pending) throw new ConflictException(`Hay ${pending} movimientos por aprobar hasta ${month}: apruébalos o recházalos antes de cerrar`);
+      if (cfg.valuationEnabled) {
+        await this.recomputeLocked(tx, cfg);
+        const missing = await tx.transaction.count({
+          where: { orgId, ...COUNTED, valuationStatus: 'MISSING_RATE', date: { lt: end } },
+        });
+        if (missing) throw new ConflictException(`Hay ${missing} movimientos sin valorar por falta de tasa hasta ${month}: pon esas tasas antes de cerrar`);
+      }
+      await tx.organization.update({ where: { id: orgId }, data: { closedThrough: month } });
+      await tx.auditLog.create({
+        data: { action: 'CLOSE_MONTH', entity: 'Organization', entityId: orgId, metadata: { month, previous: cfg.closedThrough }, userId, orgId },
+      });
+      return { closedThrough: month };
+    }, { timeout: 60_000 });
   }
 
-  /** Reabre desde `month` (incluido): solo el propietario, y queda en el historial. */
   async reopenMonth(orgId: string, userId: string, month: string) {
-    const org = await this.prisma.organization.findUniqueOrThrow({ where: { id: orgId }, select: { closedThrough: true } });
-    if (!org.closedThrough || month > org.closedThrough) return this.closures(orgId);
-    const previous = dayjs(`${month}-01`).subtract(1, 'month').format('YYYY-MM');
-    const first = await this.prisma.transaction.findFirst({ where: { orgId }, orderBy: { date: 'asc' }, select: { date: true } });
-    const closedThrough = first && previous < monthKey(first.date) ? null : previous;
-    await this.prisma.organization.update({ where: { id: orgId }, data: { closedThrough } });
-    await this.prisma.auditLog.create({
-      data: { action: 'REOPEN_MONTH', entity: 'Organization', entityId: orgId, metadata: { month, previous: org.closedThrough }, userId, orgId },
+    return this.prisma.$transaction(async (tx) => {
+      await lockLedger(tx, orgId, true);
+      const org = await tx.organization.findUniqueOrThrow({ where: { id: orgId }, select: { closedThrough: true } });
+      if (!org.closedThrough || month > org.closedThrough) return { closedThrough: org.closedThrough };
+      const previous = dayjs(`${month}-01`).subtract(1, 'month').format('YYYY-MM');
+      const first = await tx.transaction.findFirst({ where: { orgId, ...COUNTED }, orderBy: { date: 'asc' }, select: { date: true } });
+      const closedThrough = first && previous < monthKey(first.date) ? null : previous;
+      await tx.organization.update({ where: { id: orgId }, data: { closedThrough } });
+      await tx.auditLog.create({
+        data: { action: 'REOPEN_MONTH', entity: 'Organization', entityId: orgId, metadata: { month, previous: org.closedThrough }, userId, orgId },
+      });
+      return { closedThrough };
     });
-    return this.closures(orgId);
   }
 
   async closures(orgId: string) {
@@ -321,16 +334,16 @@ export class ValuationService {
   async breakdown(orgId: string, txId: string) {
     await this.ensureFresh(orgId);
     const tx = await this.prisma.transaction.findFirst({
-      where: { id: txId, orgId },
+      where: { id: txId, orgId, ...COUNTED },
       select: { id: true, linkedTransactionId: true, reportAmount: true, marketAmount: true, valuationStatus: true, fxResult: true, fxExchange: true, fxHolding: true },
     });
     if (!tx) throw new NotFoundException('Transaction not found');
     // Las asignaciones van a la pierna que sale; si piden la que entra, buscar la otra.
-    const head = tx.linkedTransactionId ? tx.id : (await this.prisma.transaction.findFirst({ where: { linkedTransactionId: tx.id }, select: { id: true } }))?.id ?? tx.id;
+    const head = tx.linkedTransactionId ? tx.id : (await this.prisma.transaction.findFirst({ where: { linkedTransactionId: tx.id, orgId, ...COUNTED }, select: { id: true } }))?.id ?? tx.id;
     const allocations = await this.prisma.fxAllocation.findMany({ where: { orgId, consumerTxId: head } });
     const lots = await this.prisma.fxLot.findMany({ where: { orgId, seq: { in: allocations.map((a) => a.lotSeq).filter((x): x is number => x !== null) } } });
     const sources = await this.prisma.transaction.findMany({
-      where: { id: { in: lots.map((l) => l.sourceTxId) } },
+      where: { orgId, ...COUNTED, id: { in: lots.map((l) => l.sourceTxId) } },
       select: { id: true, description: true, date: true },
     });
     return {

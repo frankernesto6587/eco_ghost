@@ -12,9 +12,12 @@ import { join, relative } from 'path';
  * aqui explicando por que.
  */
 const ALLOWED = new Set([
+  'modules/assistant/capabilities.ts', // deudas aprobadas sin borrar, historial con COUNTED
+  'modules/assistant/alerts/evaluate.ts', // recordatorios de deudas aprobadas y vigentes
   'common/tx-filters.ts', // la definicion
   'common/account-balance.util.ts', // suma pendientes a proposito (statuses)
   'common/org-refs.util.ts', // deudas
+  'common/debt-balance.util.ts', // localizar la deuda antes de bloquear sus movimientos
   'modules/transactions/transactions.service.ts', // buscar el movimiento a editar o borrar
   'modules/debts/debts.service.ts', // deudas y sus movimientos al borrar
   'modules/approvals/approvals.service.ts', // la bandeja trabaja con pendientes

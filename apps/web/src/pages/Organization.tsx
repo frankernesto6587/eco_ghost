@@ -137,7 +137,6 @@ export default function OrganizationPage() {
   const [selectedExpelIds, setSelectedExpelIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<'members' | 'settings'>('members');
   const [showInviteHelp, setShowInviteHelp] = useState(false);
-  const [showTelegramHelp, setShowTelegramHelp] = useState(false);
   // Autoconfirmar: miembro en edicion, interruptor y topes (en unidades, no centavos)
   const [approvalMember, setApprovalMember] = useState<Member | null>(null);
   const [approvalOn, setApprovalOn] = useState(false);
@@ -265,10 +264,18 @@ export default function OrganizationPage() {
     },
   });
 
+  const pairing = useMutation({
+    mutationFn: () => organizationsService.generateTelegramPairing(orgId),
+    onError: () => message.error('Vincula tu Telegram en Ajustes y vuelve a intentarlo como propietario.'),
+  });
+  const pairingCode = pairing.data?.orgId === orgId ? pairing.data.code : undefined;
+  const pairingCommand = pairingCode ? '/conectar ' + pairingCode : '';
+
   const disconnectTelegramMutation = useMutation({
     mutationFn: () => organizationsService.disconnectTelegram(orgId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['org-details', orgId] });
+      pairing.reset();
       message.success('Telegram desconectado');
     },
     onError: () => {
@@ -558,17 +565,17 @@ export default function OrganizationPage() {
             <h3 className={css.sectionTitle}>Telegram</h3>
           </div>
           <div className={css.sectionBody}>
-            {orgDetails.telegramConnected ? (
+            {orgDetails.telegramConnected && (
               <div>
                 <div className={css.telegramStatus}>
                   <span className={css.statusConnected}>Conectado</span>
                   <span className={css.statusText}>
-                    Las notificaciones se envian al grupo de Telegram vinculado.
+                    Las notificaciones se envían al grupo principal de Telegram.
                   </span>
                 </div>
                 <Popconfirm
                   title="Desconectar Telegram"
-                  description="El grupo dejara de recibir notificaciones. Puedes reconectar cuando quieras."
+                  description="Se desactivarán las notificaciones y el acceso de todos los grupos y temas vinculados."
                   onConfirm={() => disconnectTelegramMutation.mutate()}
                   okText="Desconectar"
                   cancelText="Cancelar"
@@ -582,48 +589,45 @@ export default function OrganizationPage() {
                   </Button>
                 </Popconfirm>
               </div>
-            ) : (
-              <div>
-                <p className={css.statusText} style={{ marginBottom: 12 }}>
-                  Conecta un grupo de Telegram para recibir notificaciones de todas las operaciones.
-                </p>
-                <Button
-                  type="primary"
-                  icon={<LinkOutlined />}
-                  href={`https://t.me/${import.meta.env.VITE_TELEGRAM_BOT_USERNAME}?startgroup=${orgDetails.inviteToken}`}
-                  target="_blank"
-                  style={{ marginBottom: 12 }}
-                >
-                  Conectar grupo de Telegram
-                </Button>
-                <div>
-                  <button
-                    className={css.helpToggle}
-                    onClick={() => setShowTelegramHelp(!showTelegramHelp)}
-                  >
-                    <InfoCircleOutlined />
-                    Como conectar Telegram
-                  </button>
-                  {showTelegramHelp && (
-                    <div className={css.helpContent}>
-                      <div className={css.helpStep}>
-                        <strong>1.</strong> Haz clic en &quot;Conectar grupo de Telegram&quot;.
-                      </div>
-                      <div className={css.helpStep}>
-                        <strong>2.</strong> Selecciona el grupo donde quieres recibir notificaciones.
-                      </div>
-                      <div className={css.helpStep}>
-                        <strong>3.</strong> El bot se conectara automaticamente a esta organizacion.
-                      </div>
-                      <div className={css.helpNote}>
-                        Comandos disponibles en el grupo: /balance, /resumen, /deudas, /desconectar
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
             )}
-
+            <div className={css.helpContent}>
+              <p className={css.helpStep}>
+                Vincula tu Telegram en Ajustes. Añade el bot
+                {import.meta.env.VITE_TELEGRAM_BOT_USERNAME ? ` @${import.meta.env.VITE_TELEGRAM_BOT_USERNAME}` : ' de Eco'}
+                {' '}al grupo que administras. Envía el comando generado en el grupo o tema elegido.
+              </p>
+              <p className={css.helpStep}>
+                Sus participantes podrán ver los mensajes financieros del bot.
+                Se aplicarán los ajustes de IA de esta organización y se volverá a pedir consentimiento personal.
+              </p>
+              <Button
+                type="primary"
+                icon={<LinkOutlined />}
+                loading={pairing.isPending}
+                onClick={() => pairing.mutate()}
+              >
+                {pairingCode ? 'Renovar comando' : 'Generar comando de conexión'}
+              </Button>
+              {pairingCommand && (
+                <div className={css.helpNote}>
+                  <p>Un solo uso · Caduca en 10 minutos</p>
+                  <code style={{ display: 'block', overflowWrap: 'anywhere' }}>{pairingCommand}</code>
+                  <Button
+                    icon={<CopyOutlined />}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(pairingCommand);
+                        message.success('Comando copiado');
+                      } catch {
+                        message.info('Selecciona el comando para copiarlo.');
+                      }
+                    }}
+                  >
+                    Copiar comando
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

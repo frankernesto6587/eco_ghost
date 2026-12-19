@@ -2,15 +2,16 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { PrismaService } from '../../prisma/prisma.service';
 import { TransactionStatus } from '@prisma/client';
 import { computeAccountBalance, computeAccountBalances } from '../../common/account-balance.util';
+import { lockLedger } from '../../common/period-lock.util';
 import { Actor, PENDING_LIVE, pendingScope } from '../../common/tx-filters';
-import { TelegramService } from '../telegram/telegram.service';
+import { TelegramNotificationsService } from '../telegram/telegram-notifications.service';
 import { CreateAccountDto, UpdateAccountDto } from './dto';
 
 @Injectable()
 export class AccountsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly telegram: TelegramService,
+    private readonly telegram: TelegramNotificationsService,
   ) {}
 
   async create(orgId: string, dto: CreateAccountDto) {
@@ -78,26 +79,19 @@ export class AccountsService {
   }
 
   async update(orgId: string, id: string, dto: UpdateAccountDto) {
-    const account = await this.prisma.account.findFirst({
-      where: { id, orgId },
-    });
-
-    if (!account) {
-      throw new NotFoundException(`Account with id ${id} not found`);
-    }
-
-    // Cambiar la moneda de una cuenta con historia reetiquetaria todos sus
-    // importes: 6 400 MN pasarian a ser 6 400 USD.
-    if (dto.currency !== undefined && dto.currency !== account.currency) {
-      const used = await this.prisma.transaction.count({ where: { accountId: id } });
-      if (used > 0) {
-        throw new ConflictException('This account already has movements; its currency cannot be changed');
+    return this.prisma.$transaction(async (tx) => {
+      // La primera anotación y el cambio de moneda deben excluirse hasta el
+      // commit. También cuentan los movimientos pendientes o retirados.
+      if (dto.currency !== undefined) await lockLedger(tx, orgId, true);
+      const account = await tx.account.findFirst({ where: { id, orgId }, select: { currency: true } });
+      if (!account) throw new NotFoundException(`Account with id ${id} not found`);
+      if (dto.currency !== undefined && dto.currency !== account.currency) {
+        const used = await tx.transaction.count({ where: { orgId, accountId: id } });
+        if (used > 0) {
+          throw new ConflictException('This account already has movements; its currency cannot be changed');
+        }
       }
-    }
-
-    return this.prisma.account.update({
-      where: { id },
-      data: dto,
+      return tx.account.update({ where: { id }, data: dto });
     });
   }
 

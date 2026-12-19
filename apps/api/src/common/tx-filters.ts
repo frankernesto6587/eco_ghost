@@ -45,6 +45,11 @@ export function entryWhere(where: Prisma.TransactionWhereInput): Prisma.Transact
 export interface Actor {
   userId: string;
   role: Role;
+  /** Identidad de transporte verificada de nuevo dentro de las escrituras. */
+  telegramId?: bigint;
+  chatId?: bigint;
+  threadId?: number;
+  consentScope?: string | null;
 }
 
 export const canApprove = (role: Role) => role === Role.OWNER || role === Role.ADMIN;

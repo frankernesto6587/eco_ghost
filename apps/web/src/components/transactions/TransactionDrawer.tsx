@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { requiresApprovalScreen } from '@/lib/approvals';
 import { Button, Drawer } from 'antd';
 import { Pencil } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
@@ -24,12 +26,17 @@ export default function TransactionDrawer({ value, onClose }: { value: Transacti
   if (value === 'create') return canWrite ? <TransactionEditor onClose={onClose} /> : null;
   const tx = value;
   const { origin, destination } = legs(tx);
-  if (editing && canEditTx) return <TransactionEditor tx={tx} onClose={onClose} />;
+  const reviewOnly = requiresApprovalScreen(tx);
+  if (editing && canEditTx && !reviewOnly) return <TransactionEditor tx={tx} onClose={onClose} />;
   return (
     <Drawer
       open onClose={onClose} title="Detalle de la transacción"
       placement={mobile ? 'bottom' : 'right'} width={440} height="85dvh"
-      footer={canEditTx && (
+      footer={reviewOnly ? canWrite && (
+        <Link to={tx.status === 'REJECTED' ? '/approvals?scope=mine' : '/approvals'} onClick={onClose}>
+          Gestionar en Aprobaciones
+        </Link>
+      ) : canEditTx && (
         <div className={css.footer}>
           <DeleteTransactionsButton ids={[origin.id]} onDeleted={onClose} description={tx.description} />
           <Button type="primary" icon={<Pencil size={16} />} onClick={() => setEditing(true)}>
@@ -43,6 +50,7 @@ export default function TransactionDrawer({ value, onClose }: { value: Transacti
           <MovementIcon tx={tx} />{typeLabels[tx.type]}<MovementStatus tx={tx} />
         </div>
         <h2>{tx.description}</h2>
+        {tx.aiAssisted && <div className={css.dimmed}>Asistente IA · Telegram</div>}
         <div className={css.amount}><MovementAmounts tx={tx} /></div>
         {tx.status === 'PENDING' && <p>Este movimiento no cuenta en los saldos hasta que se apruebe.</p>}
         {tx.status === 'REJECTED' && <p>{tx.rejectionReason ?? 'Este movimiento no cuenta en los saldos.'}</p>}

@@ -7,13 +7,14 @@ import {
   IsOptional,
   IsString,
   Min,
+  Max,
   MinLength,
 } from 'class-validator';
 import { TransactionType } from '@prisma/client';
 
 export class CreateTransactionDto {
   @ApiProperty({ example: '2026-02-22' })
-  @IsDateString()
+  @IsDateString({ strict: true })
   date: string;
 
   @ApiProperty({ example: 'Monthly salary' })
@@ -24,6 +25,7 @@ export class CreateTransactionDto {
   @ApiProperty({ example: 500000, description: 'Amount in centavos' })
   @IsInt()
   @Min(1)
+  @Max(2147483647)
   amount: number;
 
   @ApiProperty({ enum: TransactionType, example: TransactionType.INCOME })
@@ -64,6 +66,7 @@ export class CreateTransactionDto {
   @IsOptional()
   @IsInt()
   @Min(1)
+  @Max(2147483647)
   toAmount?: number;
 
   @ApiPropertyOptional({ example: ['clxyz123'], description: 'Tag IDs to associate' })

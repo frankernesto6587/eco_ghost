@@ -16,6 +16,7 @@ import { useAuthStore } from '@/store/auth.store';
 import { useUIStore } from '@/store/ui.store';
 import type { UserProfile } from '@ecoghost/shared';
 import { BackgroundControls } from '@/components/background/BackgroundControls';
+import { AssistantSettings } from './AssistantSettings';
 import s from './Settings.module.css';
 
 // ---------- Inline service calls ----------
@@ -72,8 +73,10 @@ export default function SettingsPage() {
   });
 
   const { data: telegramStatus, refetch: refetchTelegram } = useQuery({
-    queryKey: ['telegram-status'],
+    queryKey: ['telegram-status', storeUser?.id],
     queryFn: getTelegramStatus,
+    refetchInterval: (query) => telegramCode && !query.state.data?.linked &&
+      Date.parse(telegramCode.expiresAt) > Date.now() ? 5000 : false,
   });
 
   const user = profile ?? storeUser;
@@ -261,7 +264,7 @@ export default function SettingsPage() {
             <div>
               <div className={s.telegramStatus}>
                 <span className={s.statusDot} />
-                <span className={s.statusText}>Tu cuenta esta vinculada a Telegram</span>
+                <span className={s.statusText}>Tu cuenta está vinculada a Telegram</span>
               </div>
               <Button
                 danger
@@ -275,31 +278,45 @@ export default function SettingsPage() {
           ) : (
             <div>
               <p className={s.telegramInfo}>
-                Vincula tu cuenta para registrar gastos desde el grupo de Telegram.
+                Vincula tu cuenta para usar Eco en los grupos y temas autorizados.
               </p>
 
               <div className={s.telegramHelp}>
-                <h3 className={s.telegramHelpTitle}>Como vincular</h3>
+                <h3 className={s.telegramHelpTitle}>Cómo vincular</h3>
                 <ol className={s.telegramHelpList}>
-                  <li>Genera un codigo aqui abajo</li>
-                  <li>Ve al grupo de Telegram conectado a tu organizacion</li>
-                  <li>Pega el codigo de 6 digitos en el grupo</li>
-                  <li>El bot confirmara la vinculacion</li>
+                  <li>Genera tu código personal de un solo uso.</li>
+                  <li>Abre el chat privado con el bot de Eco y envía el código.</li>
+                  <li>Espera la confirmación. Nunca compartas el código en el grupo.</li>
                 </ol>
               </div>
 
               {telegramCode ? (
                 <div className={s.telegramCodeWrap}>
-                  <span className={s.telegramCodeLabel}>Tu codigo (expira en 10 minutos):</span>
+                  <span className={s.telegramCodeLabel}>Código personal · Caduca en 10 minutos</span>
+                  {import.meta.env.VITE_TELEGRAM_BOT_USERNAME && (
+                    <Button
+                      type="primary"
+                      icon={<SendOutlined />}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      href={`https://t.me/${import.meta.env.VITE_TELEGRAM_BOT_USERNAME}?start=${telegramCode.code}`}
+                    >
+                      Abrir chat privado
+                    </Button>
+                  )}
                   <div className={s.telegramCodeRow}>
                     <span className={s.telegramCode}>{telegramCode.code}</span>
                     <Button
                       icon={copied ? <CheckOutlined /> : <CopyOutlined />}
                       type={copied ? 'default' : 'primary'}
-                      onClick={() => {
-                        navigator.clipboard.writeText(telegramCode.code);
-                        setCopied(true);
-                        message.success('Codigo copiado');
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(telegramCode.code);
+                          setCopied(true);
+                          message.success('Código copiado');
+                        } catch {
+                          message.info('Selecciona el código para copiarlo.');
+                        }
                       }}
                     >
                       {copied ? 'Copiado' : 'Copiar'}
@@ -310,7 +327,7 @@ export default function SettingsPage() {
                     onClick={() => telegramLinkMutation.mutate()}
                     loading={telegramLinkMutation.isPending}
                   >
-                    Generar nuevo codigo
+                    Generar nuevo código
                   </Button>
                 </div>
               ) : (
@@ -320,12 +337,14 @@ export default function SettingsPage() {
                   onClick={() => telegramLinkMutation.mutate()}
                   loading={telegramLinkMutation.isPending}
                 >
-                  Generar codigo de vinculacion
+                  Generar código de vinculación
                 </Button>
               )}
             </div>
           )}
         </div>
+
+        <AssistantSettings linked={telegramStatus?.linked === true} />
 
         {/* ── Password (only for LOCAL auth users) ── */}
         {!isOAuthUser && (

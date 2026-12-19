@@ -1,14 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
-import { App, Button, DatePicker, Form, Input, Modal, Segmented, Select, Spin, Tag, TreeSelect } from 'antd';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, App, Button, Checkbox, DatePicker, Form, Input, Modal, Segmented, Select, Spin, Tag, TreeSelect } from 'antd';
+import { useSearchParams } from 'react-router-dom';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import type { ApprovalItem, ApprovalKind } from '@ecoghost/shared';
 import { approvalsService, type ApprovalEdits } from '@/services/approvals.service';
+import { assertRecipient } from '@/services/api';
 import { accountsService } from '@/services/accounts.service';
 import { categoriesService } from '@/services/categories.service';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useAuthStore } from '@/store/auth.store';
 import { invalidateMoneyQueries } from '@/lib/invalidateMoney';
+import {
+  approvalChanges, approvalRefreshMs, batchErrors, canDecide, changedApproval, currentSelection, deniedApprovalAccess, maxApprovals,
+} from '@/lib/approvals';
+import { QueryError } from '@/components/feedback';
 import { categoriesFor, flattenCategories } from '@/lib/categoryTree';
 import { ExchangeRateHint } from '@/components/transactions/ExchangeRateHint';
 import { TransactionAmountField } from '@/components/transactions/TransactionAmountField';
@@ -47,118 +53,223 @@ interface EditForm {
 }
 
 export default function ApprovalsPage() {
+  const orgId = useAuthStore((s) => s.currentOrg?.id);
+  const userId = useAuthStore((s) => s.user?.id);
+  const { canWrite, canApprove } = usePermissions();
+  const session = `${orgId}:${userId}:${canApprove}`;
+  const [denied, setDenied] = useState<string>();
+  const onDenied = useCallback(() => setDenied(session), [session]);
+  if (!canWrite || !orgId || !userId) return null;
+  // Desmontar la bandeja también destruye los portales de los diálogos y los campos del formulario.
+  if (denied === session) {
+    return <QueryError message="Cambió tu acceso a Aprobaciones. Comprueba tus permisos." onRetry={() => setDenied(undefined)} />;
+  }
+  return <Inbox key={session} {...{ orgId, userId, canApprove, onDenied }} />;
+}
+
+function Inbox({ orgId, userId, canApprove, onDenied }: {
+  orgId: string; userId: string; canApprove: boolean; onDenied: () => void;
+}) {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
-  const { canApprove } = usePermissions();
-  const orgId = useAuthStore((s) => s.currentOrg?.id);
-  const [scope, setScope] = useState<Scope>(canApprove ? 'review' : 'mine');
+  const [params] = useSearchParams();
+  const [scope, setScope] = useState<Scope>(canApprove && params.get('scope') !== 'mine' ? 'review' : 'mine');
   const [editing, setEditing] = useState<{ item: ApprovalItem; mode: 'approve' | 'author' } | null>(null);
   const [rejecting, setRejecting] = useState<ApprovalItem | null>(null);
+  const [requestCorrection, setRequestCorrection] = useState(false);
+  const [withdrawing, setWithdrawing] = useState<ApprovalItem | null>(null);
+  const [selected, setSelected] = useState<ApprovalItem[]>([]);
+  const [confirming, setConfirming] = useState(false);
+  const [errors, setErrors] = useState<ReturnType<typeof batchErrors>>([]);
   const [reason, setReason] = useState('');
   const [form] = Form.useForm<EditForm>();
 
-  useEffect(() => {
-    if (!canApprove) setScope('mine');
-  }, [canApprove]);
-
-  const listQuery = useQuery({
-    queryKey: ['approvals', 'list', scope, orgId],
-    queryFn: () => approvalsService.list(scope),
-    enabled: !!orgId,
-    refetchInterval: 60_000,
+  const listQuery = useInfiniteQuery({
+    queryKey: ['approvals', 'list', scope, orgId, userId, canApprove],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => {
+      assertRecipient(orgId, userId);
+      return approvalsService.list(scope, undefined, pageParam, signal);
+    },
+    getNextPageParam: (page) => page.nextCursor,
+    gcTime: 0,
+    retry: false,
+    refetchOnMount: 'always',
+    refetchInterval: approvalRefreshMs,
+    refetchOnWindowFocus: 'always',
+    staleTime: 0,
   });
   const notesQuery = useQuery({
-    queryKey: ['approvals', 'notifications', orgId],
-    queryFn: () => approvalsService.notifications(),
-    enabled: !!orgId,
+    queryKey: ['approvals', 'notifications', orgId, userId, canApprove],
+    queryFn: ({ signal }) => {
+      assertRecipient(orgId, userId);
+      return approvalsService.notifications(orgId, userId, signal);
+    },
+    gcTime: 0,
+    staleTime: 0,
+    retry: false,
+    refetchOnMount: 'always',
+    refetchInterval: approvalRefreshMs,
+    refetchOnWindowFocus: 'always',
   });
-  const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => accountsService.getAll() }).data ?? [];
-  const categories = useQuery({ queryKey: ['categories'], queryFn: () => categoriesService.getAll() }).data;
+  const accountQuery = useQuery({
+    queryKey: ['accounts', orgId], retry: false, refetchOnMount: 'always',
+    queryFn: () => { assertRecipient(orgId, userId); return accountsService.getAll(); },
+  });
+  const categoryQuery = useQuery({
+    queryKey: ['categories', orgId], retry: false, refetchOnMount: 'always',
+    queryFn: () => { assertRecipient(orgId, userId); return categoriesService.getAll(); },
+  });
+  const accounts = accountQuery.isSuccess && accountQuery.isFetchedAfterMount ? accountQuery.data : [];
+  const categories = categoryQuery.isSuccess && categoryQuery.isFetchedAfterMount ? categoryQuery.data : undefined;
+  const denied = deniedApprovalAccess(
+    listQuery.isFetchedAfterMount && listQuery.error,
+    notesQuery.isFetchedAfterMount && notesQuery.error,
+    accountQuery.isFetchedAfterMount && accountQuery.error,
+    categoryQuery.isFetchedAfterMount && categoryQuery.error,
+  );
+  useEffect(() => {
+    if (denied) onDenied();
+  }, [denied, onDenied]);
+
+  const resetActions = () => {
+    setEditing(null);
+    setRejecting(null);
+    setWithdrawing(null);
+    setConfirming(false);
+    setSelected([]);
+  };
 
   const done = (msg: string) => {
     message.success(msg);
     invalidateMoneyQueries(queryClient);
   };
   const failed = (e: unknown) => {
-    const err = e as { response?: { data?: { message?: string | string[] } } };
+    const err = e as { response?: { status?: number; data?: { message?: string | string[] } } };
     const m = err.response?.data?.message;
-    message.error(Array.isArray(m) ? m.join('. ') : m ?? 'No se pudo completar');
+    const status = err.response?.status;
+    if (deniedApprovalAccess(e)) {
+      onDenied();
+      return;
+    }
+    if (status === 409 || status === 404) resetActions();
+    message.error(status === 409 ? changedApproval : Array.isArray(m) ? m.join('. ') : m ?? 'Comprueba el estado de la solicitud antes de reintentar.');
     invalidateMoneyQueries(queryClient);
   };
 
   const approve = useMutation({
-    mutationFn: ({ id, edits }: { id: string; edits?: ApprovalEdits }) => approvalsService.approve(id, edits),
-    onSuccess: (r) => done(r.originalSnapshot ? 'Aprobado con correcciones' : 'Aprobado'),
+    mutationFn: ({ item, edits }: { item: ApprovalItem; edits?: ApprovalEdits }) => approvalsService.approve(item, edits),
+    onSuccess: (r) => {
+      setEditing(null);
+      done(r.originalSnapshot ? 'Aprobado con correcciones' : 'Aprobado');
+    },
+    onError: failed,
+  });
+  const batch = useMutation({
+    mutationFn: (submitted: ApprovalItem[]) => approvalsService.approveBatch(submitted),
+    onSuccess: (result, submitted) => {
+      const failures = batchErrors(submitted, result);
+      setErrors(failures);
+      resetActions();
+      const summary = `${submitted.length - failures.length} de ${submitted.length} aprobadas`;
+      if (failures.length) message.warning(summary);
+      else message.success(summary);
+      invalidateMoneyQueries(queryClient);
+    },
     onError: failed,
   });
   const reject = useMutation({
-    mutationFn: ({ id, reason }: { id: string; reason: string }) => approvalsService.reject(id, reason),
-    onSuccess: () => done('Rechazado'),
+    mutationFn: (item: ApprovalItem) => approvalsService.reject(item, reason.trim(), requestCorrection),
+    onSuccess: () => {
+      setRejecting(null);
+      done(requestCorrection ? 'Corrección solicitada' : 'Rechazado');
+    },
     onError: failed,
   });
   const authorEdit = useMutation({
-    mutationFn: ({ id, edits }: { id: string; edits: ApprovalEdits }) => approvalsService.edit(id, edits),
-    onSuccess: (r) => done(r.status === 'APPROVED' ? 'Guardado y aprobado' : 'Enviado otra vez a revisión'),
+    mutationFn: ({ item, edits }: { item: ApprovalItem; edits: ApprovalEdits }) => approvalsService.edit(item, edits),
+    onSuccess: (r) => {
+      setEditing(null);
+      done(r.status === 'APPROVED' ? 'Guardado y aprobado' : 'Enviado otra vez a revisión');
+    },
     onError: failed,
   });
   const resubmit = useMutation({
-    mutationFn: (id: string) => approvalsService.resubmit(id),
-    onSuccess: () => done('Reenviado'),
+    mutationFn: approvalsService.resubmit,
+    onSuccess: (r) => done(r.status === 'APPROVED' ? 'Reenviado y aprobado' : 'Reenviado a revisión'),
     onError: failed,
   });
   const withdraw = useMutation({
-    mutationFn: (id: string) => approvalsService.withdraw(id),
-    onSuccess: () => done('Retirado'),
+    mutationFn: approvalsService.withdraw,
+    onSuccess: () => { setWithdrawing(null); done('Retirado'); },
     onError: failed,
   });
   const markRead = useMutation({
-    mutationFn: () => approvalsService.markRead(),
+    mutationFn: (ids: string[]) => approvalsService.markRead(ids),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['approvals'] }),
+    onError: failed,
   });
 
   const openEdit = (item: ApprovalItem, mode: 'approve' | 'author') => {
     setEditing({ item, mode });
     form.setFieldsValue({
-      date: dayjs(item.date),
+      date: dayjs(item.calendarDate ?? item.date),
       description: item.description,
       amount: transactionAmount(item.from.amount, item.notes),
       accountId: item.from.accountId,
       categoryId: item.category?.id ?? null,
       notes: item.notes ?? undefined,
-      ...(item.to && { toAccountId: item.to.accountId, toAmount: item.to.amount / 100 }),
+      toAccountId: item.to?.accountId,
+      toAmount: item.to ? item.to.amount / 100 : undefined,
     });
   };
 
-  /** Solo se manda lo que cambio: asi el historial guarda correcciones reales. */
-  const submitEdit = async (v: EditForm) => {
-    if (!editing) return;
-    const { item } = editing;
-    const edits: ApprovalEdits = {};
-    if (!v.date.isSame(dayjs(item.date), 'day')) edits.date = v.date.format('YYYY-MM-DD');
-    if (v.description.trim() !== item.description) edits.description = v.description.trim();
-    const amount = amountInCents(v.amount);
-    if (amount !== item.from.amount) edits.amount = amount;
-    if (v.accountId !== item.from.accountId) edits.accountId = v.accountId;
-    if ((v.categoryId ?? null) !== (item.category?.id ?? null)) edits.categoryId = v.categoryId ?? null;
-    if ((v.notes ?? '') !== (item.notes ?? '')) edits.notes = v.notes ?? '';
-    if (item.to) {
-      if (v.toAccountId !== item.to.accountId) edits.toAccountId = v.toAccountId;
-      if (item.kind === 'EXCHANGE' && v.toAmount !== undefined) {
-        const toAmount = amountInCents(v.toAmount);
-        if (toAmount !== item.to.amount) edits.toAmount = toAmount;
-      }
-    }
-    const body = Object.keys(edits).length ? edits : undefined;
-    if (editing.mode === 'approve') await approve.mutateAsync({ id: item.id, edits: body });
-    else await authorEdit.mutateAsync({ id: item.id, edits: edits });
-    setEditing(null);
+  const openReason = (item: ApprovalItem, correction: boolean) => {
+    setRequestCorrection(correction);
+    setRejecting(item);
+    setReason('');
   };
 
-  const items = listQuery.data?.data ?? [];
-  const counts = listQuery.data?.counts;
-  const notes = notesQuery.data ?? [];
-  const unread = notes.filter((n) => !n.isRead).length;
-  const busy = approve.isPending || reject.isPending || authorEdit.isPending || resubmit.isPending || withdraw.isPending;
+  /** Solo se manda lo que cambio: asi el historial guarda correcciones reales. */
+  const submitEdit = (v: EditForm) => {
+    if (!editing || busy || stale || !readable) return;
+    const { item } = editing;
+    const edits = approvalChanges(item, {
+      date: v.date.format('YYYY-MM-DD'),
+      description: v.description,
+      amount: amountInCents(v.amount),
+      accountId: v.accountId,
+      categoryId: categoryTree.length ? v.categoryId ?? null : undefined,
+      notes: v.notes ?? '',
+      toAccountId: v.toAccountId,
+      toAmount: item.kind === 'EXCHANGE' && v.toAmount !== undefined ? amountInCents(v.toAmount) : undefined,
+    }, dayjs(item.calendarDate ?? item.date).format('YYYY-MM-DD'));
+    if (editing.mode === 'approve') approve.mutate({ item, edits });
+    else if (edits) authorEdit.mutate({ item, edits });
+    else message.info(item.status === 'REJECTED'
+      ? 'No hay cambios. Para enviarla sin corregir, usa «Reenviar igual».'
+      : 'No hay cambios para guardar.');
+  };
+
+  const readable = !denied && listQuery.isSuccess && listQuery.isFetchedAfterMount;
+  const pages = readable ? listQuery.data?.pages : undefined;
+  const items = pages?.flatMap((page) => page.data) ?? [];
+  const counts = pages?.[0]?.counts;
+  const notes = notesQuery.isSuccess && notesQuery.isFetchedAfterMount && readable ? notesQuery.data : [];
+  const unreadIds = notes.filter((n) => !n.isRead).map((n) => n.id);
+  const unread = unreadIds.length;
+  const busy = approve.isPending || batch.isPending || reject.isPending || authorEdit.isPending || resubmit.isPending || withdraw.isPending;
+  const validSelection = currentSelection(selected, items);
+  const openItem = editing?.item ?? rejecting ?? withdrawing;
+  const stale = !!openItem && !items.some((i) => i.id === openItem.id && i.version === openItem.version &&
+    i.status === openItem.status && (scope !== 'review' || canDecide(i)));
+  useEffect(() => {
+    if (busy || listQuery.isLoading) return;
+    if (stale || (selected.length > 0 && !validSelection) || listQuery.isError) {
+      if (!listQuery.isError) message.warning(changedApproval);
+      resetActions();
+    }
+  }, [busy, stale, selected.length, validSelection, listQuery.isLoading, listQuery.isError, message]);
 
   const editingItem = editing?.item;
   const watchedAccountId = Form.useWatch('accountId', form);
@@ -178,6 +289,7 @@ export default function ApprovalsPage() {
       (editingItem?.kind === 'TRANSFER' ? a.currency === fromAccount?.currency : a.currency !== fromAccount?.currency),
   );
 
+  if (denied) return null;
   return (
     <div className={css.page}>
       <header className={css.pageHead}>
@@ -186,12 +298,13 @@ export default function ApprovalsPage() {
           <div className={css.pageSub}>
             {canApprove
               ? `${counts?.toReview ?? 0} por revisar · solo cuenta lo aprobado`
-              : `${counts?.mine.pending ?? 0} esperando · ${counts?.mine.rejected ?? 0} rechazados`}
+              : `${counts?.mine.pending ?? 0} esperando · ${counts?.mine.rejected ?? 0} para revisar`}
           </div>
         </div>
         <Segmented<Scope>
           value={scope}
-          onChange={setScope}
+          disabled={busy}
+          onChange={(v) => { resetActions(); setErrors([]); setScope(v); }}
           options={[
             ...(canApprove ? [{ label: `Por revisar (${counts?.toReview ?? 0})`, value: 'review' as const }] : []),
             { label: `Mis envíos (${(counts?.mine.pending ?? 0) + (counts?.mine.rejected ?? 0)})`, value: 'mine' as const },
@@ -199,7 +312,22 @@ export default function ApprovalsPage() {
         />
       </header>
 
-      {listQuery.isLoading ? (
+      {readable && errors.length > 0 && (
+        <Alert type="warning" closable onClose={() => setErrors([])} message="Solicitudes que requieren revisión"
+          description={errors.map((e) => <div key={e.id}>{e.description} · {e.error}</div>)} />
+      )}
+      {readable && scope === 'review' && selected.length > 0 && (
+        <div className={css.batch}>
+          <span aria-live="polite">{selected.length} de {maxApprovals}</span>
+          <Button type="text" disabled={busy} onClick={() => setSelected([])}>Limpiar</Button>
+          <Button type="primary" disabled={busy || !validSelection} onClick={() => setConfirming(true)}>
+            Revisar selección
+          </Button>
+        </div>
+      )}
+      {listQuery.isError ? (
+        <QueryError message="No se pudo actualizar la bandeja." onRetry={() => listQuery.refetch()} />
+      ) : !readable ? (
         <div className={css.empty}><Spin /></div>
       ) : items.length === 0 ? (
         <div className={css.empty}>
@@ -209,12 +337,22 @@ export default function ApprovalsPage() {
         <div className={css.list}>
           {items.map((item) => {
             const rejected = item.status === 'REJECTED';
+            const checked = selected.some((ref) => ref.id === item.id && ref.version === item.version);
+            const deciding = busy || selected.length > 0;
             const incoming = item.kind === 'INCOME' || (item.kind === 'DEBT_PAYMENT' && item.debt?.type === 'RECEIVABLE') || (item.kind === 'DEBT_CREATE' && item.debt?.type === 'PAYABLE');
             return (
               <article key={item.id} className={`${css.card} ${rejected ? css.cardRejected : ''}`}>
                 <div className={css.top}>
+                  {scope === 'review' && canDecide(item) && (
+                    <Checkbox checked={checked} aria-label={`Seleccionar ${item.description}`}
+                      disabled={busy || (!checked && selected.length >= maxApprovals)}
+                      onChange={() => setSelected((prev) => checked ? prev.filter((r) => r.id !== item.id) : [...prev, item])} />
+                  )}
                   <Tag>{KIND_LABEL[item.kind]}</Tag>
-                  <Tag style={{ background: rejected ? 'var(--eco-surface3)' : 'var(--eco-surface2)' }}>{rejected ? 'Rechazado' : 'Por aprobar'}</Tag>
+                  <Tag style={{ background: rejected ? 'var(--eco-surface3)' : 'var(--eco-surface2)' }}>
+                    {item.correctionRequested ? 'Corrección solicitada' : rejected ? 'Rechazado' : 'Por aprobar'}
+                  </Tag>
+                  {item.aiAssisted && <Tag>Asistente IA</Tag>}
                   <span className={css.desc}>{item.description}</span>
                 </div>
                 <div className={`${css.amount} ${incoming ? css.amountIn : ''}`}>
@@ -225,7 +363,7 @@ export default function ApprovalsPage() {
                   )}
                 </div>
                 <div className={css.meta}>
-                  <span>{dayjs(item.date).format('DD/MM/YYYY')}</span>
+                  <span>{dayjs(item.calendarDate ?? item.date).format('DD/MM/YYYY')}</span>
                   <span>{item.from.accountName}{item.to ? ` → ${item.to.accountName}` : ''}</span>
                   {item.category && <span>{item.category.name}</span>}
                   {item.debt && <span>Deuda: {item.debt.personName}</span>}
@@ -234,19 +372,23 @@ export default function ApprovalsPage() {
                     {item.source === 'telegram' ? ' · por Telegram' : ''}
                   </span>
                 </div>
+                {item.notes && <div className={css.comment}>{item.notes}</div>}
                 {rejected && (
                   <div className={css.reason}>
-                    Rechazado por {item.reviewer?.name ?? '?'}: {item.rejectionReason}
+                    {item.reviewer?.name ?? 'Revisor'} · {item.rejectionReason}
                   </div>
                 )}
                 <div className={css.actions}>
-                  {scope === 'review' ? (
+                  {scope === 'review' && !canDecide(item) ? (
+                    <span className={css.comment}>Se necesita la revisión de otra persona con permiso para aprobar.</span>
+                  ) : scope === 'review' ? (
                     <>
-                      <Button type="primary" disabled={busy} onClick={() => approve.mutate({ id: item.id })}>
+                      <Button type="primary" disabled={deciding} onClick={() => approve.mutate({ item })}>
                         Aprobar
                       </Button>
-                      <Button disabled={busy} onClick={() => openEdit(item, 'approve')}>Corregir y aprobar</Button>
-                      <Button danger disabled={busy} onClick={() => { setRejecting(item); setReason(''); }}>
+                      <Button disabled={deciding} onClick={() => openEdit(item, 'approve')}>Corregir y aprobar</Button>
+                      <Button disabled={deciding} onClick={() => openReason(item, true)}>Pedir corrección</Button>
+                      <Button danger disabled={deciding} onClick={() => openReason(item, false)}>
                         Rechazar
                       </Button>
                     </>
@@ -255,22 +397,8 @@ export default function ApprovalsPage() {
                       <Button type={rejected ? 'primary' : 'default'} disabled={busy} onClick={() => openEdit(item, 'author')}>
                         {rejected ? 'Corregir y reenviar' : 'Editar'}
                       </Button>
-                      {rejected && <Button disabled={busy} onClick={() => resubmit.mutate(item.id)}>Reenviar igual</Button>}
-                      <Button
-                        danger
-                        type="text"
-                        disabled={busy}
-                        onClick={() =>
-                          Modal.confirm({
-                            title: 'Retirar',
-                            content: `"${item.description}" se quita de la bandeja. No contará en ningún número.`,
-                            okText: 'Retirar',
-                            okButtonProps: { danger: true },
-                            cancelText: 'Cancelar',
-                            onOk: () => withdraw.mutateAsync(item.id),
-                          })
-                        }
-                      >
+                      {rejected && <Button disabled={busy} onClick={() => resubmit.mutate(item)}>Reenviar igual</Button>}
+                      <Button danger type="text" disabled={busy} onClick={() => setWithdrawing(item)}>
                         Retirar
                       </Button>
                     </>
@@ -279,39 +407,69 @@ export default function ApprovalsPage() {
               </article>
             );
           })}
+          {listQuery.hasNextPage && (
+            <Button loading={listQuery.isFetchingNextPage} disabled={busy || listQuery.isFetching}
+              onClick={() => listQuery.fetchNextPage()}>Ver más solicitudes</Button>
+          )}
         </div>
       )}
 
       {notes.length > 0 && (
         <section className={css.notes}>
-          <div className={css.notesTitle} style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <div className={css.notesTitle}>
             <span>Avisos {unread ? `(${unread} sin leer)` : ''}</span>
             {unread > 0 && (
-              <Button type="link" size="small" onClick={() => markRead.mutate()}>Marcar como leídos</Button>
+              <Button type="link" size="small" disabled={markRead.isPending} onClick={() => markRead.mutate(unreadIds)}>Marcar visibles como leídos</Button>
             )}
           </div>
-          {notes.slice(0, 10).map((n) => (
+          {notes.map((n) => (
             <div key={n.id} className={`${css.note} ${n.isRead ? '' : css.noteUnread}`}>
               <span>{n.title}</span>
               <span style={{ color: 'var(--eco-fg3)' }}>{n.message}</span>
-              <span style={{ marginLeft: 'auto', color: 'var(--eco-fg4)', whiteSpace: 'nowrap' }}>{formatRelativeDate(n.createdAt)}</span>
+              <span className={css.noteDate}>{formatRelativeDate(n.createdAt)}</span>
             </div>
           ))}
         </section>
       )}
 
+      <Modal className={css.dialog} open={readable && confirming && validSelection} title="Confirmar aprobación" okText={`Aprobar ${selected.length}`}
+        cancelText="Volver" confirmLoading={batch.isPending} okButtonProps={{ disabled: !validSelection }}
+        onCancel={() => { if (!busy) setConfirming(false); }}
+        onOk={() => { if (validSelection && !busy) batch.mutate(selected); }}>
+        <p>Cada operación válida afectará los saldos aunque otra falle.</p>
+        <ul className={css.summary}>
+          {selected.map((item) => (
+            <li key={item.id}>
+              <strong>{KIND_LABEL[item.kind]} · {item.description}{item.aiAssisted && ' · IA'}</strong>
+              <div>{item.from.accountName} · {money(item.from.amount, item.from.currency)}
+                {item.to && ` → ${item.to.accountName} · ${money(item.to.amount, item.to.currency)}`}</div>
+              <small>{dayjs(item.calendarDate ?? item.date).format('DD/MM/YYYY')} · {item.author.name}
+                {item.category && ` · ${item.category.name}`}{item.debt && ` · ${item.debt.personName}`}</small>
+            </li>
+          ))}
+        </ul>
+      </Modal>
+
+      <Modal className={css.dialog} open={readable && !!withdrawing && !stale} title="Retirar envío" okText="Retirar" cancelText="Cancelar"
+        confirmLoading={withdraw.isPending} okButtonProps={{ danger: true, disabled: stale }}
+        onCancel={() => setWithdrawing(null)}
+        onOk={() => { if (withdrawing && !stale && !busy) withdraw.mutate(withdrawing); }}>
+        «{withdrawing?.description}» se quitará de la bandeja sin afectar los saldos.
+      </Modal>
+
       <Modal
-        open={!!editing}
+        className={css.dialog}
+        open={readable && !!editing && !stale}
         title={editing?.mode === 'approve' ? 'Corregir y aprobar' : editing?.item.status === 'REJECTED' ? 'Corregir y reenviar' : 'Editar envío'}
         okText={editing?.mode === 'approve' ? 'Aprobar' : 'Guardar'}
         cancelText="Cancelar"
         onCancel={() => setEditing(null)}
-        onOk={() => form.submit()}
+        onOk={() => { if (!busy && !stale) form.submit(); }}
         confirmLoading={approve.isPending || authorEdit.isPending}
         destroyOnClose
       >
         <Form form={form} layout="vertical" requiredMark={false} onFinish={submitEdit}>
-          <Form.Item name="description" label="Descripción" rules={[{ required: true, message: 'Falta la descripción' }]}>
+          <Form.Item name="description" label="Descripción" rules={[{ required: true, whitespace: true, message: 'Falta la descripción' }]}>
             <Input />
           </Form.Item>
           <div style={{ display: 'grid', gridTemplateColumns: editColumns, gap: 12 }}>
@@ -325,7 +483,9 @@ export default function ApprovalsPage() {
           </Form.Item>
           {editingItem?.to && (
             <div style={{ display: 'grid', gridTemplateColumns: editColumns, gap: 12 }}>
-              <Form.Item name="toAccountId" label="Cuenta destino" rules={[{ required: true }]}>
+              <Form.Item name="toAccountId" label="Cuenta destino" dependencies={['accountId']}
+                rules={[{ required: true }, { validator: (_, id) => toOptions.some((a) => a.id === id)
+                  ? Promise.resolve() : Promise.reject(new Error('Selecciona una cuenta destino compatible')) }]}>
                 <Select options={toOptions.map((a) => ({ label: `${a.name} (${a.currency})`, value: a.id }))} />
               </Form.Item>
               {editingItem.kind === 'EXCHANGE' && (
@@ -351,17 +511,15 @@ export default function ApprovalsPage() {
       </Modal>
 
       <Modal
-        open={!!rejecting}
-        title={`Rechazar "${rejecting?.description ?? ''}"`}
-        okText="Rechazar"
-        okButtonProps={{ danger: true, disabled: reason.trim().length < 3 }}
+        className={css.dialog}
+        open={readable && !!rejecting && !stale}
+        title={`${requestCorrection ? 'Pedir corrección' : 'Rechazar'} · ${rejecting?.description ?? ''}`}
+        okText={requestCorrection ? 'Pedir corrección' : 'Rechazar'}
+        okButtonProps={{ danger: !requestCorrection, disabled: stale || reason.trim().length < 3 }}
         cancelText="Cancelar"
         confirmLoading={reject.isPending}
         onCancel={() => setRejecting(null)}
-        onOk={async () => {
-          await reject.mutateAsync({ id: rejecting!.id, reason: reason.trim() });
-          setRejecting(null);
-        }}
+        onOk={() => { if (rejecting && !busy && !stale) reject.mutate(rejecting); }}
         destroyOnClose
       >
         <p style={{ color: 'var(--eco-fg3)' }}>

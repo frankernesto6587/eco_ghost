@@ -2,25 +2,31 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { Debt, Prisma, TransactionStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { computeAccountBalance } from '../../common/account-balance.util';
-import { debtInitialType, debtPaymentType, recomputeDebt } from '../../common/debt-balance.util';
-import { decideStatusFor, statusFields } from '../../common/approval-policy';
-import { Actor, ENTRY_HEAD, PENDING_LIVE, canApprove } from '../../common/tx-filters';
-import { TelegramService } from '../telegram/telegram.service';
-import { assertOpenPeriod } from '../../common/period-lock.util';
+import { assertDebtCapacity, debtInitialType, getDebt, recomputeDebt } from '../../common/debt-balance.util';
+import { assertFinancialDto, authorizedTelegramRoute, decideStatus, enqueueApprovalChange, lockWriter, statusFields } from '../../common/approval-policy';
+import { Actor, ENTRY_HEAD, canApprove } from '../../common/tx-filters';
+import { canAnnounceDebt, TelegramNotificationsService } from '../telegram/telegram-notifications.service';
+import { unreadNotifications as countUnread } from '../notifications/notification-access';
+import { dayKey } from '../../common/date-range.util';
+import { assertOrgRefs } from '../../common/org-refs.util';
+import { assertCategoryFits } from '../../common/category-kind.util';
+import { assertOpenPeriod, lockLedger } from '../../common/period-lock.util';
 import { TransactionsService, isPair, snapshot } from '../transactions/transactions.service';
 import { UpdateTransactionDto } from '../transactions/dto';
-import { ApprovalQueryDto } from './dto';
+import { ApprovalQueryDto, BatchApproveDto } from './dto';
 
 const ENTRY_INCLUDE = {
   account: true,
   category: true,
   debt: true,
+  tags: { select: { tagId: true } },
   linkedTransaction: { include: { account: true } },
 } satisfies Prisma.TransactionInclude;
 
@@ -34,6 +40,7 @@ interface Entry {
   debt: Debt | null;
   kind: EntryKind;
   legIds: string[];
+  member: Awaited<ReturnType<typeof lockWriter>>;
 }
 
 const KIND_LABEL: Record<EntryKind, string> = {
@@ -65,12 +72,34 @@ export class ApprovalsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly transactions: TransactionsService,
-    private readonly telegram: TelegramService,
+    private readonly telegram: TelegramNotificationsService,
   ) {}
 
   // ─── Lectura ─────────────────────────────────────────────────────
 
-  async list(orgId: string, actor: Actor, q: ApprovalQueryDto) {
+  private async currentActor(orgId: string, actor: Actor): Promise<Actor> {
+    const member = await this.prisma.orgMember.findFirst({
+      where: {
+        userId: actor.userId, orgId,
+        ...(actor.telegramId !== undefined && { user: { telegramId: actor.telegramId } }),
+      },
+      select: { role: true },
+    });
+    if (!member) throw new ForbiddenException('Membresía no válida');
+    return { ...actor, role: member.role };
+  }
+
+  private async anotherReviewer(db: Prisma.TransactionClient, orgId: string, userId: string) {
+    return !!(await db.orgMember.findFirst({
+      where: { orgId, userId: { not: userId }, role: { in: ['OWNER', 'ADMIN'] } },
+      select: { id: true },
+    }));
+  }
+
+  async list(orgId: string, actor: Actor, q: ApprovalQueryDto, telegramIds?: string[]) {
+    actor = await this.currentActor(orgId, actor);
+    if (actor.role === 'VIEWER') throw new ForbiddenException('No puedes consultar solicitudes');
+    if (actor.chatId !== undefined && !telegramIds) throw new ForbiddenException('Se requiere filtrar por tema de Telegram');
     const review = (q.scope ?? 'review') === 'review';
     if (review && !canApprove(actor.role)) {
       throw new ForbiddenException('Only owners and admins review entries');
@@ -81,25 +110,49 @@ export class ApprovalsService {
         ? [TransactionStatus.PENDING]
         : [TransactionStatus.PENDING, TransactionStatus.REJECTED];
 
+    // La fila del cursor puede haberse aprobado o retirado al cambiar de página.
+    // Su posición es estable y pertenece siempre al mismo ámbito de lectura.
+    const cursor = q.cursor ? await this.prisma.transaction.findFirst({
+      where: { id: q.cursor, orgId, ...ENTRY_HEAD, ...(!review && { createdBy: actor.userId }) },
+      select: { createdAt: true, id: true },
+    }) : null;
+    if (q.cursor && (!cursor || (telegramIds && !telegramIds.includes(cursor.id)))) {
+      throw new BadRequestException('Página de solicitudes no válida');
+    }
+    const direction = review ? 'asc' : 'desc';
+    const next = review ? 'gt' : 'lt';
+    const limit = 200;
     const heads = await this.prisma.transaction.findMany({
       where: {
         orgId,
         deletedAt: null,
         ...ENTRY_HEAD,
         status: { in: statuses },
+        ...(telegramIds && { id: { in: telegramIds }, aiAssisted: true, source: 'telegram' }),
         ...(!review && { createdBy: actor.userId }),
+        ...(cursor && { AND: [{ OR: [
+          { createdAt: { [next]: cursor.createdAt } },
+          { createdAt: cursor.createdAt, id: { [next]: cursor.id } },
+        ] }] }),
       },
       include: ENTRY_INCLUDE,
       // La bandeja, de lo mas antiguo a lo mas nuevo; lo mio, al reves.
-      orderBy: { createdAt: review ? 'asc' : 'desc' },
-      take: 200,
+      orderBy: [{ createdAt: direction }, { id: direction }],
+      take: limit + 1,
     });
 
+    const nextCursor = heads.length > limit ? heads[limit - 1].id : null;
+    if (nextCursor) heads.pop();
     const names = await this.userNames(heads.flatMap((h) => [h.createdBy, h.reviewedBy]));
-    return { data: heads.map((h) => this.toItem(h, names)), counts: await this.counts(orgId, actor) };
+    const another = canApprove(actor.role) && await this.anotherReviewer(this.prisma, orgId, actor.userId);
+    return { data: heads.map((h) => this.toItem(h, names, actor, another)), counts: await this.readCounts(orgId, actor), nextCursor };
   }
 
   async counts(orgId: string, actor: Actor) {
+    return this.readCounts(orgId, await this.currentActor(orgId, actor));
+  }
+
+  private async readCounts(orgId: string, actor: Actor) {
     const entries = (status: TransactionStatus, extra: Prisma.TransactionWhereInput = {}) =>
       this.prisma.transaction.count({ where: { orgId, deletedAt: null, status, ...ENTRY_HEAD, ...extra } });
     const writer = actor.role !== 'VIEWER';
@@ -107,231 +160,281 @@ export class ApprovalsService {
       canApprove(actor.role) ? entries(TransactionStatus.PENDING) : 0,
       writer ? entries(TransactionStatus.PENDING, { createdBy: actor.userId }) : 0,
       writer ? entries(TransactionStatus.REJECTED, { createdBy: actor.userId }) : 0,
-      this.prisma.notification.count({ where: { orgId, userId: actor.userId, isRead: false } }),
+      countUnread(this.prisma, orgId, actor.userId),
     ]);
     return { toReview, mine: { pending, rejected }, unreadNotifications };
   }
 
   // ─── Quien aprueba ───────────────────────────────────────────────
 
-  async approve(orgId: string, actor: Actor, id: string, edits?: UpdateTransactionDto) {
-    const { entry, before, after, edited } = await this.prisma.$transaction(async (tx) => {
-      const entry = await this.lockEntry(tx, orgId, id);
-      if (entry.head.status !== TransactionStatus.PENDING) {
-        throw new ConflictException('This entry was already reviewed');
+  async batchApprove(orgId: string, actor: Actor, dto: BatchApproveDto) {
+    assertFinancialDto(BatchApproveDto, dto);
+    if (dto.confirmed !== true) throw new BadRequestException('Confirma la selección');
+    const results: { id: string; ok: boolean; error?: string }[] = [];
+    // Un commit por entrada. Cada una vuelve a validar permisos, versión y cupo.
+    for (const { id, version } of dto.items) {
+      try {
+        await this.approve(orgId, actor, id, undefined, version);
+        results.push({ id, ok: true });
+      } catch (err) {
+        const error = err instanceof HttpException && err.getStatus() < 500
+          ? err.message : 'No se pudo verificar el resultado. Actualiza la bandeja.';
+        results.push({ id, ok: false, error });
       }
-      // Aprobar algo de un mes cerrado cambiaria sus numeros congelados.
-      await assertOpenPeriod(tx, orgId, [entry.head.date]);
+    }
+    return { results };
+  }
 
-      let before = snapshot(entry.head, entry.head.linkedTransaction ?? undefined);
-      if (hasEdits(edits)) {
-        await this.checkDebtEdits(tx, entry, edits!);
-        before = (await this.transactions.applyEdits(tx, orgId, entry.head, edits!)).before;
+  async approve(orgId: string, actor: Actor, id: string, edits?: UpdateTransactionDto, version?: number) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const entry = await this.lockEntry(tx, orgId, actor, id, version);
+      this.assertReviewer(entry);
+      const { head } = entry;
+      if (head.aiAssisted && head.createdBy === actor.userId && await this.anotherReviewer(tx, orgId, actor.userId)) {
+        throw new ForbiddenException('Otro propietario o administrador debe aprobar tu solicitud de IA');
       }
-
-      const now = new Date();
+      const before = snapshot(head, head.linkedTransaction ?? undefined);
+      const current = await this.prepareReview(tx, entry, edits);
+      const afterSnapshot = snapshot(current, current.linkedTransaction ?? undefined);
+      const edited = JSON.stringify(before) !== JSON.stringify(afterSnapshot);
       await tx.transaction.updateMany({
-        where: { id: { in: entry.legIds } },
-        data: { status: TransactionStatus.APPROVED, reviewedBy: actor.userId, reviewedAt: now, rejectionReason: null },
+        where: { orgId, id: { in: entry.legIds } },
+        data: {
+          status: 'APPROVED', reviewedBy: actor.userId, reviewedAt: new Date(), rejectionReason: null,
+          correctionRequested: false, version: { increment: 1 },
+        },
       });
-      const approved = await tx.transaction.findUniqueOrThrow({ where: { id: entry.head.id }, include: ENTRY_INCLUDE });
-      const edited = JSON.stringify(before) !== JSON.stringify(snapshot(approved, approved.linkedTransaction ?? undefined));
-      // Lo que envio el autor se guarda solo si se corrigio algo.
-      const after = edited
-        ? await tx.transaction.update({ where: { id: approved.id }, data: { originalSnapshot: before as Prisma.InputJsonValue }, include: ENTRY_INCLUDE })
-        : approved;
-
+      if (edited) await tx.transaction.update({
+        where: { id: head.id }, data: { originalSnapshot: before as Prisma.InputJsonValue },
+      });
       if (entry.debt) {
         if (entry.kind === 'DEBT_CREATE') {
-          await tx.debt.update({ where: { id: entry.debt.id }, data: { approvalStatus: TransactionStatus.APPROVED } });
+          await tx.debt.update({ where: { id: entry.debt.id }, data: { approvalStatus: 'APPROVED' } });
         }
         await recomputeDebt(tx, entry.debt.id);
       }
-
+      const after = await tx.transaction.findUniqueOrThrow({ where: { id: head.id }, include: ENTRY_INCLUDE });
       await tx.auditLog.create({
         data: {
-          action: 'APPROVE',
-          entity: 'Transaction',
-          entityId: after.id,
-          changes: edited ? ({ before, after: snapshot(after, after.linkedTransaction ?? undefined) } as Prisma.InputJsonValue) : undefined,
-          userId: actor.userId,
-          orgId,
+          action: 'APPROVE', entity: 'Transaction', entityId: head.id,
+          changes: edited ? ({ before, after: afterSnapshot } as Prisma.InputJsonValue) : undefined,
+          metadata: { version: head.version, aiOperationId: head.aiOperationId, channel: actor.telegramId ? 'telegram' : 'api' },
+          userId: actor.userId, orgId,
         },
       });
+      await enqueueApprovalChange(tx, after);
       await this.notifyAuthor(tx, orgId, actor, after, 'APPROVAL_APPROVED', edited ? 'Aprobado con correcciones' : 'Aprobado', after.description);
-      return { entry, before, after, edited };
+      const names = await this.userNames([after.createdBy, actor.userId], tx);
+      return { after, kind: entry.kind, before, edited, item: this.toItem(after, names, actor, false) };
     });
-
-    this.announceApproved(orgId, actor, entry.kind, before, after, edited);
-    return this.item(after);
+    if (!result.after.aiAssisted && await canAnnounceDebt(this.prisma, orgId, result.after.debt)) {
+      void this.announceApproved(orgId, actor, result.kind, result.before, result.after, result.edited);
+    }
+    return result.item;
   }
 
-  async reject(orgId: string, actor: Actor, id: string, reason: string) {
-    const after = await this.prisma.$transaction(async (tx) => {
-      const entry = await this.lockEntry(tx, orgId, id);
-      if (entry.head.status !== TransactionStatus.PENDING) {
-        throw new ConflictException('This entry was already reviewed');
-      }
+  async reject(orgId: string, actor: Actor, id: string, reason: string, version?: number, correctionRequested = false) {
+    if (typeof reason !== 'string' || reason.trim().length < 3 || reason.length > 1000) {
+      throw new BadRequestException('Indica un motivo de 3 a 1000 caracteres');
+    }
+    reason = reason.trim();
+    const { after, names } = await this.prisma.$transaction(async (tx) => {
+      const entry = await this.lockEntry(tx, orgId, actor, id, version);
+      this.assertReviewer(entry);
       await tx.transaction.updateMany({
-        where: { id: { in: entry.legIds } },
-        data: { status: TransactionStatus.REJECTED, reviewedBy: actor.userId, reviewedAt: new Date(), rejectionReason: reason.trim() },
+        where: { orgId, id: { in: entry.legIds } },
+        data: {
+          status: 'REJECTED', reviewedBy: actor.userId, reviewedAt: new Date(), rejectionReason: reason,
+          correctionRequested, version: { increment: 1 },
+        },
       });
       if (entry.kind === 'DEBT_CREATE') {
-        await tx.debt.update({ where: { id: entry.debt!.id }, data: { approvalStatus: TransactionStatus.REJECTED } });
+        await tx.debt.update({ where: { id: entry.debt!.id }, data: { approvalStatus: 'REJECTED' } });
       }
       await tx.auditLog.create({
-        data: { action: 'REJECT', entity: 'Transaction', entityId: entry.head.id, metadata: { reason }, userId: actor.userId, orgId },
+        data: {
+          action: correctionRequested ? 'REQUEST_CORRECTION' : 'REJECT',
+          entity: 'Transaction', entityId: entry.head.id, metadata: { reason, version: entry.head.version },
+          userId: actor.userId, orgId,
+        },
       });
       const after = await tx.transaction.findUniqueOrThrow({ where: { id: entry.head.id }, include: ENTRY_INCLUDE });
-      await this.notifyAuthor(tx, orgId, actor, after, 'APPROVAL_REJECTED', 'Rechazado', `${after.description}: ${reason.trim()}`);
-      return after;
+      await enqueueApprovalChange(tx, after);
+      const title = correctionRequested ? 'Corrección solicitada' : 'Rechazado';
+      await this.notifyAuthor(tx, orgId, actor, after, 'APPROVAL_REJECTED', title, `${after.description}: ${reason}`);
+      return { after, names: await this.userNames([after.createdBy, actor.userId], tx) };
     });
 
-    const [names] = await Promise.all([this.userNames([actor.userId, after.createdBy])]);
-    const fmt = (n: number) => (n / 100).toFixed(2);
-    this.telegram.notify(orgId, `❌ *Rechazado* por ${names.get(actor.userId) ?? '?'}\n━━━━━━━━━━━━━━━━━━\n📋 ${after.description} — ${fmt(after.amount)} ${after.account.currency}\n👤 Lo anotó      : ${names.get(after.createdBy) ?? '?'}\n⚠️ Motivo        : ${reason.trim()}\n━━━━━━━━━━━━━━━━━━`);
-    return this.item(after);
+    if (!after.aiAssisted && await canAnnounceDebt(this.prisma, orgId, after.debt)) {
+      const title = correctionRequested ? 'Corrección solicitada' : 'Rechazado';
+      const fmt = (n: number) => (n / 100).toFixed(2);
+      this.telegram.notify(orgId, `❌ *${title}* por ${names.get(actor.userId) ?? '?'}\n📋 ${after.description} — ${fmt(after.amount)} ${after.account.currency}\n👤 Lo anotó: ${names.get(after.createdBy) ?? '?'}\n⚠️ Motivo: ${reason}`);
+    }
+    return this.toItem(after, names, actor, false);
   }
 
   // ─── Quien lo anoto ──────────────────────────────────────────────
 
-  /**
-   * El autor corrige lo suyo pendiente o rechazado. Un rechazado corregido se
-   * reenvia: vuelve a pasar por la regla de autoconfirmar con los nuevos datos.
-   */
-  async edit(orgId: string, actor: Actor, id: string, edits: UpdateTransactionDto) {
-    return this.resubmitWith(orgId, actor, id, edits, false);
+  async edit(orgId: string, actor: Actor, id: string, edits: UpdateTransactionDto, version?: number) {
+    return this.resubmitWith(orgId, actor, id, edits, false, version);
   }
 
-  async resubmit(orgId: string, actor: Actor, id: string) {
-    return this.resubmitWith(orgId, actor, id, undefined, true);
+  async resubmit(orgId: string, actor: Actor, id: string, version?: number) {
+    return this.resubmitWith(orgId, actor, id, undefined, true, version);
   }
 
-  private async resubmitWith(orgId: string, actor: Actor, id: string, edits: UpdateTransactionDto | undefined, mustBeRejected: boolean) {
-    const { after, status, wasRejected } = await this.prisma.$transaction(async (tx) => {
-      const entry = await this.lockEntry(tx, orgId, id);
+  private async resubmitWith(
+    orgId: string, actor: Actor, id: string, edits: UpdateTransactionDto | undefined, mustBeRejected: boolean, version?: number,
+  ) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const entry = await this.lockEntry(tx, orgId, actor, id, version);
       this.assertAuthorCanChange(entry, actor);
-      const wasRejected = entry.head.status === TransactionStatus.REJECTED;
-      if (mustBeRejected && !wasRejected) throw new ConflictException('Only rejected entries can be resubmitted');
-      // Con autoconfirmar podria entrar aprobado: no en un mes cerrado.
-      await assertOpenPeriod(tx, orgId, [entry.head.date]);
-
-      let before = snapshot(entry.head, entry.head.linkedTransaction ?? undefined);
-      if (hasEdits(edits)) {
-        await this.checkDebtEdits(tx, entry, edits!);
-        before = (await this.transactions.applyEdits(tx, orgId, entry.head, edits!)).before;
-      }
-      const current = await tx.transaction.findUniqueOrThrow({ where: { id: entry.head.id }, include: ENTRY_INCLUDE });
-
-      // Con los datos nuevos puede entrar ya aprobado (dentro del tope) o volver a esperar.
+      const { head, member } = entry;
+      const wasRejected = head.status === 'REJECTED';
+      if (mustBeRejected && !wasRejected) throw new ConflictException('Solo se reenvían solicitudes rechazadas');
+      const before = snapshot(head, head.linkedTransaction ?? undefined);
+      const current = await this.prepareReview(tx, entry, edits);
       const legs = [{ currency: current.account.currency, amount: current.amount }];
       if (current.linkedTransaction) legs.push({ currency: current.linkedTransaction.account.currency, amount: current.linkedTransaction.amount });
-      const status = await decideStatusFor(tx, orgId, actor.userId, legs);
+      // La marca de IA procede de la fila bloqueada, nunca del DTO, cliente ni rol actual.
+      const status = decideStatus(member, legs, head.aiAssisted);
       await tx.transaction.updateMany({
-        where: { id: { in: entry.legIds } },
+        where: { orgId, id: { in: entry.legIds } },
         data: {
-          ...statusFields(status, actor.userId),
-          rejectionReason: null,
-          ...(status === TransactionStatus.PENDING && { reviewedBy: null, reviewedAt: null }),
+          ...statusFields(status, actor.userId), rejectionReason: null, correctionRequested: false,
+          version: { increment: 1 },
+          ...(status === 'PENDING' && { reviewedBy: null, reviewedAt: null }),
         },
       });
       if (entry.debt) {
         if (entry.kind === 'DEBT_CREATE') await tx.debt.update({ where: { id: entry.debt.id }, data: { approvalStatus: status } });
-        await recomputeDebt(tx, entry.debt.id);
+        if (status === 'APPROVED') await recomputeDebt(tx, entry.debt.id);
       }
       await tx.auditLog.create({
         data: {
-          action: wasRejected ? 'RESUBMIT' : 'EDIT_PENDING',
-          entity: 'Transaction',
-          entityId: entry.head.id,
+          action: wasRejected ? 'RESUBMIT' : 'EDIT_PENDING', entity: 'Transaction', entityId: head.id,
           changes: hasEdits(edits) ? ({ before, after: snapshot(current, current.linkedTransaction ?? undefined) } as Prisma.InputJsonValue) : undefined,
-          metadata: { status },
-          userId: actor.userId,
-          orgId,
+          metadata: { status, version: head.version, aiOperationId: head.aiOperationId }, userId: actor.userId, orgId,
         },
       });
-      const after = await tx.transaction.findUniqueOrThrow({ where: { id: entry.head.id }, include: ENTRY_INCLUDE });
-      return { after, status, wasRejected };
+      const after = await tx.transaction.findUniqueOrThrow({ where: { id: head.id }, include: ENTRY_INCLUDE });
+      await enqueueApprovalChange(tx, after);
+      const names = await this.userNames([after.createdBy, after.reviewedBy], tx);
+      const another = canApprove(member.role) && await this.anotherReviewer(tx, orgId, actor.userId);
+      const item = this.toItem(after, names, { ...actor, role: member.role }, another);
+      return { after, item, wasRejected };
     });
 
-    if (status === TransactionStatus.PENDING && wasRejected) this.telegram.notifyPending(orgId, actor.userId, after);
-    return this.item(after);
+    if (!result.after.aiAssisted && result.after.status === 'PENDING' && result.wasRejected &&
+        await canAnnounceDebt(this.prisma, orgId, result.after.debt)) {
+      this.telegram.notifyPending(orgId, actor.userId, result.after);
+    }
+    return result.item;
   }
 
-  /** El autor retira lo suyo pendiente o rechazado (queda en la papelera). */
-  async withdraw(orgId: string, actor: Actor, id: string) {
+  async withdraw(orgId: string, actor: Actor, id: string, version?: number) {
     return this.prisma.$transaction(async (tx) => {
-      const entry = await this.lockEntry(tx, orgId, id);
+      const entry = await this.lockEntry(tx, orgId, actor, id, version);
       this.assertAuthorCanChange(entry, actor);
       const now = new Date();
-      const reason = 'Retirado por el autor';
-      if (entry.kind === 'DEBT_CREATE') {
-        // Retirar una deuda nueva es retirarla entera.
-        await tx.transaction.updateMany({ where: { debtId: entry.debt!.id, deletedAt: null }, data: { deletedAt: now, deleteReason: reason } });
-        await tx.debt.update({ where: { id: entry.debt!.id }, data: { deletedAt: now } });
-      } else {
-        await tx.transaction.updateMany({ where: { id: { in: entry.legIds } }, data: { deletedAt: now, deleteReason: reason } });
-        if (entry.debt) await recomputeDebt(tx, entry.debt.id);
-      }
+      await tx.transaction.updateMany({
+        where: { orgId, id: { in: entry.legIds } },
+        data: { deletedAt: now, deleteReason: 'Retirado por el autor', version: { increment: 1 } },
+      });
+      if (entry.kind === 'DEBT_CREATE') await tx.debt.update({ where: { id: entry.debt!.id }, data: { deletedAt: now } });
       await tx.auditLog.create({
         data: { action: 'WITHDRAW', entity: 'Transaction', entityId: entry.head.id, userId: actor.userId, orgId },
       });
+      await enqueueApprovalChange(tx, entry.head);
       return { id: entry.head.id, withdrawn: true };
     });
   }
 
-  // ─── Ayudas ──────────────────────────────────────────────────────
-
-  /**
-   * Carga una entrada desde cualquiera de sus piernas y bloquea sus filas hasta
-   * el final de la transaccion. Asi, si dos admins aprueban a la vez, el segundo
-   * espera y luego ve que ya no esta pendiente (409) en vez de pisar al primero.
-   */
-  private async lockEntry(tx: Prisma.TransactionClient, orgId: string, id: string): Promise<Entry> {
+  private async lockEntry(tx: Prisma.TransactionClient, orgId: string, actor: Actor, id: string, version?: number): Promise<Entry> {
+    if (typeof id !== 'string' || !id.trim()) throw new BadRequestException('Identificador de solicitud obligatorio');
+    await lockLedger(tx, orgId);
+    const member = await lockWriter(tx, orgId, actor.userId, actor.telegramId);
     const row = await tx.transaction.findFirst({ where: { id, orgId, deletedAt: null } });
-    if (!row) throw new NotFoundException(`Entry ${id} not found`);
+    if (!row) throw new NotFoundException('Solicitud no encontrada');
+    const debt = row.debtId ? await getDebt(tx, orgId, row.debtId, true) : null;
+    const pair = isPair(row.type) ? await this.transactions.findPair(tx, row, { deletedAt: null }) : null;
+    if (isPair(row.type) && !pair) throw new ConflictException('Falta una parte de la transferencia');
+    const headId = pair?.out.id ?? id;
+    const legIds = pair ? [pair.out.id, pair.inc.id] : [id];
+    await tx.$queryRaw`SELECT id FROM transactions WHERE "orgId" = ${orgId} AND id IN (${Prisma.join(legIds)}) ORDER BY id FOR UPDATE`;
 
-    let headId = row.id;
-    const legIds = [row.id];
-    if (isPair(row.type)) {
-      const pair = await this.transactions.findPair(tx, row, { deletedAt: null });
-      if (!pair) throw new BadRequestException('This transfer has lost its other side; delete it and enter it again');
-      headId = pair.out.id;
-      legIds.splice(0, 1, pair.out.id, pair.inc.id);
+    // Volver a leer tras la espera. Otro cliente pudo retirar, revisar o modificar esta entrada.
+    const head = await tx.transaction.findFirst({ where: { id: headId, orgId, deletedAt: null }, include: ENTRY_INCLUDE });
+    if (!head || head.debtId !== row.debtId) throw new ConflictException('La solicitud ha cambiado');
+    if (!canApprove(member.role) && head.createdBy !== actor.userId) throw new ForbiddenException('No puedes acceder a esta solicitud');
+    const inc = head.linkedTransaction;
+    if (pair ? (!inc || inc.id !== pair.inc.id || inc.orgId !== orgId || inc.deletedAt || inc.type !== head.type ||
+        inc.status !== head.status || inc.createdBy !== head.createdBy || inc.aiAssisted !== head.aiAssisted ||
+        inc.version !== head.version || inc.linkedTransactionId || inc.debtId || head.debtId || inc.id === head.id) : !!inc) {
+      throw new ConflictException('Transferencia inconsistente');
     }
-    await tx.$queryRaw`SELECT "id" FROM "transactions" WHERE "id" IN (${Prisma.join(legIds)}) FOR UPDATE`;
+    if ((head.aiAssisted || version !== undefined) && version !== head.version) {
+      throw new ConflictException('Versión desactualizada. Vuelve a revisar los datos antes de continuar.');
+    }
+    if (actor.chatId !== undefined || actor.threadId !== undefined) {
+      if (actor.telegramId === undefined || actor.chatId === undefined || actor.threadId === undefined ||
+        !actor.consentScope || !head.aiAssisted || head.source !== 'telegram') throw new ForbiddenException();
+      const [route] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT d.id FROM assistant_drafts d
+        JOIN assistant_batches b ON b.id = d."batchId"
+        JOIN assistant_routes r ON r."orgId" = b."orgId" AND r."chatId" = b."chatId" AND r."threadId" = b."threadId"
+        JOIN assistant_settings s ON s."orgId" = b."orgId" AND s.enabled
+        JOIN assistant_preferences p ON p."orgId" = b."orgId" AND p."userId" = ${actor.userId}
+        WHERE d."entryId" = ${head.id} AND d.id = ${head.aiOperationId}
+          AND b."orgId" = ${orgId} AND b."chatId" = ${actor.chatId} AND b."threadId" = ${actor.threadId}
+          AND ${authorizedTelegramRoute(actor.telegramId)}
+          AND (r."chatId" < 0 OR b."userId" = p."userId")
+          AND p."consentAt" IS NOT NULL AND p."consentScope" = ${actor.consentScope}
+          AND (cardinality(s."allowedUsers") = 0 OR p."userId" = ANY(s."allowedUsers"))
+        FOR SHARE OF d, b, r, s, p`;
+      if (!route) throw new ForbiddenException('La solicitud no está autorizada en este grupo o tema');
+    }
+    return { head, debt, kind: kindOf(head, debt), legIds, member };
+  }
 
-    const head = await tx.transaction.findUniqueOrThrow({ where: { id: headId }, include: ENTRY_INCLUDE });
-    const debt = head.debtId ? await tx.debt.findUnique({ where: { id: head.debtId } }) : null;
-    return { head, debt, kind: kindOf(head, debt), legIds };
+  private assertReviewer(entry: Entry) {
+    if (!canApprove(entry.member.role)) throw new ForbiddenException('Se requiere propietario o administrador');
+    if (entry.head.status !== 'PENDING') throw new ConflictException('La solicitud ya fue revisada');
   }
 
   private assertAuthorCanChange(entry: Entry, actor: Actor) {
-    if (entry.head.createdBy !== actor.userId) {
-      throw new ForbiddenException('Only the author can change this entry before it is reviewed');
-    }
-    if (entry.head.status === TransactionStatus.APPROVED) {
-      throw new ConflictException('This entry is already approved; ask an admin to change it');
-    }
+    if (entry.head.createdBy !== actor.userId) throw new ForbiddenException('Solo el autor puede modificar esta solicitud');
+    if (entry.head.status === 'APPROVED') throw new ConflictException('La solicitud ya está aprobada');
   }
 
-  /** En deudas no se cambia de deuda, y un pago no puede pasarse de lo que falta. */
-  private async checkDebtEdits(tx: Prisma.TransactionClient, entry: Entry, edits: UpdateTransactionDto) {
-    if (!entry.debt) return;
-    if (edits.debtId !== undefined && edits.debtId !== entry.debt.id) {
-      throw new BadRequestException('A debt movement cannot be moved to another debt');
-    }
-    if (entry.kind === 'DEBT_PAYMENT' && edits.amount !== undefined) {
-      const debt = entry.debt;
-      const others = await tx.transaction.aggregate({
-        where: { debtId: debt.id, ...PENDING_LIVE, type: debtPaymentType(debt.type), id: { not: entry.head.id } },
-        _sum: { amount: true },
-      });
-      const remaining = debt.totalAmount - debt.paidAmount - (others._sum.amount ?? 0);
-      if (edits.amount > remaining) {
-        throw new BadRequestException(`Payment amount (${edits.amount}) exceeds remaining balance (${remaining})`);
+  private async prepareReview(tx: Prisma.TransactionClient, entry: Entry, edits?: UpdateTransactionDto) {
+    const { head, debt } = entry;
+    await assertOpenPeriod(tx, head.orgId, [head.date]);
+    if (hasEdits(edits)) await this.transactions.applyEdits(tx, head.orgId, head, edits!);
+    const current = hasEdits(edits)
+      ? await tx.transaction.findUniqueOrThrow({ where: { id: head.id }, include: ENTRY_INCLUDE }) : head;
+    const inc = current.linkedTransaction;
+    await assertOpenPeriod(tx, head.orgId, [current.date, inc?.date]);
+    await assertOrgRefs(tx, head.orgId, {
+      accountIds: [current.accountId, inc?.accountId], categoryId: current.categoryId,
+      projectId: current.projectId, tagIds: current.tags.map((t) => t.tagId),
+    });
+    await assertCategoryFits(tx, head.orgId, current.categoryId, current.type);
+    if (inc) {
+      this.transactions.assertPairCurrencies(current.type, current.account, inc.account);
+      if (inc.accountId === current.accountId || inc.date.getTime() !== current.date.getTime() ||
+        (current.type === 'TRANSFER' && inc.amount !== current.amount)) {
+        throw new BadRequestException('Revisa los importes, cuentas y fecha del par');
       }
     }
+    if (debt) {
+      if (current.account.currency !== debt.currency) throw new BadRequestException('La moneda no coincide con la deuda');
+      if (entry.kind === 'DEBT_PAYMENT') await assertDebtCapacity(tx, debt, current.amount, current.type, current.id);
+      else if (debt.approvalStatus !== head.status || debt.aiAssisted !== head.aiAssisted) {
+        throw new ConflictException('Estado de deuda incompatible con su movimiento inicial');
+      }
+    }
+    return current;
   }
 
   private async notifyAuthor(
@@ -378,23 +481,23 @@ export class ApprovalsService {
     }
   }
 
-  private async userNames(ids: (string | null)[]) {
+  private async userNames(ids: (string | null)[], db: Prisma.TransactionClient = this.prisma) {
     const unique = [...new Set(ids.filter((x): x is string => !!x))];
-    const users = unique.length ? await this.prisma.user.findMany({ where: { id: { in: unique } }, select: { id: true, name: true } }) : [];
+    const users = unique.length ? await db.user.findMany({ where: { id: { in: unique } }, select: { id: true, name: true } }) : [];
     return new Map(users.map((u) => [u.id, u.name]));
   }
 
-  private async item(head: Head) {
-    return this.toItem(head, await this.userNames([head.createdBy, head.reviewedBy]));
-  }
-
-  /** Lo que ve la bandeja de una entrada. */
-  private toItem(h: Head, names: Map<string, string>) {
+  private toItem(h: Head, names: Map<string, string>, actor: Actor, another: boolean) {
     const debt = h.debt;
     return {
       id: h.id,
       kind: kindOf(h, debt),
       status: h.status,
+      aiAssisted: h.aiAssisted,
+      version: h.version,
+      correctionRequested: h.correctionRequested,
+      calendarDate: dayKey(h.date),
+      canApprove: h.status === 'PENDING' && canApprove(actor.role) && !(h.aiAssisted && h.createdBy === actor.userId && another),
       date: h.date,
       description: h.description,
       notes: h.notes,

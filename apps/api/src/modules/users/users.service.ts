@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
-import { randomInt } from 'crypto';
+import { newTelegramToken } from '../telegram/telegram-crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { UpdateProfileDto, ChangePasswordDto } from './dto';
 
@@ -91,16 +91,15 @@ export class UsersService {
     return { message: 'Contrasena actualizada' };
   }
 
-  /** Generate a 6-digit code to link Telegram account (expires in 10 min) */
+  /** El código privado se muestra una vez y en la base solo se conserva su huella. */
   async generateTelegramLinkToken(userId: string) {
-    // Delete any existing tokens for this user
-    await this.prisma.telegramLinkToken.deleteMany({ where: { userId } });
-
-    const code = String(randomInt(100000, 999999));
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-
-    await this.prisma.telegramLinkToken.create({
-      data: { code, expiresAt, userId },
+    const { code, digest, expiresAt } = newTelegramToken();
+    await this.prisma.$transaction(async (db) => {
+      const [user] = await db.$queryRaw<{telegramId: bigint | null}[]>`
+        SELECT "telegramId" FROM users WHERE id = ${userId} FOR UPDATE`;
+      if (!user || user.telegramId !== null) throw new BadRequestException('Telegram ya está vinculado');
+      await db.telegramLinkToken.deleteMany({ where: { userId } });
+      await db.telegramLinkToken.create({ data: { code: digest, expiresAt, userId } });
     });
 
     return { code, expiresAt };
@@ -117,10 +116,19 @@ export class UsersService {
 
   /** Unlink Telegram account */
   async unlinkTelegram(userId: string) {
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { telegramId: null },
-    });
+    await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id: userId }, data: { telegramId: null } }),
+      this.prisma.telegramLinkToken.deleteMany({ where: { userId } }),
+      this.prisma.telegramPairingToken.deleteMany({ where: { userId } }),
+      this.prisma.telegramExpenseDraft.deleteMany({ where: { userId } }),
+      this.prisma.assistantRoute.deleteMany({ where: { privateUserId: userId } }),
+      this.prisma.assistantContext.deleteMany({ where: { userId, chatId: { gt: 0n } } }),
+      this.prisma.assistantBatch.updateMany({
+        where: { userId, chatId: { gt: 0n }, state: { in: ['ACTIVE', 'PAUSED', 'REVIEW'] } },
+        data: { state: 'CANCELLED', expiresAt: new Date(), screen: {}, version: { increment: 1 } },
+      }),
+      this.prisma.assistantPreference.updateMany({ where: { userId }, data: { consentAt: null, consentScope: null } }),
+    ]);
     return { message: 'Telegram desvinculado' };
   }
 }

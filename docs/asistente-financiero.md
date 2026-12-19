@@ -1,0 +1,111 @@
+# Asistente financiero de Eco
+
+## Estado y configuración
+
+El trabajo actual se concentra en la web de escritorio y el navegador móvil. Android está [en pausa con una lista de pendientes](plans/android-asistente-pendiente.md).
+
+El asistente es un módulo del bot existente. Está apagado por defecto. No hay claves de proveedores en el código ni se necesitan credenciales reales para las pruebas automatizadas. Activar el asistente requiere una configuración de servidor, una organización habilitada, un miembro vinculado con permiso de escritura, consentimiento vigente y un destino autorizado. El chat directo funciona sin grupo. La [evaluación de Codex personal](plans/codex-personal-telegram.md) describe una opción de integración aún sin activar.
+
+La [guía de Telegram](telegram.md) explica cómo vincular un usuario, conectar un grupo, autorizar temas, revisar solicitudes y programar informes. Las [consultas privadas](../apps/api/src/modules/assistant/queries/README.md) y la [inspección financiera](inspeccion-financiera.md) detallan los informes disponibles y los límites de cálculo.
+
+El operador configura estos valores en el servidor.
+
+| Variable | Función |
+| --- | --- |
+| TELEGRAM_BOT_TOKEN, TELEGRAM_BOT_USERNAME, TELEGRAM_WEBHOOK_SECRET | Bot actual y autenticación del webhook |
+| TELEGRAM_DATA_KEY | Secreto aleatorio de al menos 32 bytes para sobres cifrados y firmas. Conservar fuera de la base de datos |
+| ASSISTANT_CREDENTIAL_KEY | Clave maestra de cifrado de credenciales, independiente de Telegram. Exactamente 32 bytes aleatorios en base64 estándar con relleno. Conservar en el gestor de secretos |
+| ASSISTANT_ENABLED | Debe valer true para activar la IA |
+| ASSISTANT_MODELS | Catálogo JSON de adaptadores compatibles con transcripción o chat estructurado |
+| ASSISTANT_*_KEY | Secreto de otros proveedores del operador. El nombre de la clave maestra está reservado |
+| APP_TZ | Calendario financiero. El valor predeterminado es America/Havana |
+
+Ejemplo ilustrativo de catálogo con servicios locales compatibles. Los identificadores, rutas y tarifas deben corresponder a servicios realmente disponibles. El repositorio no inicia servidores de modelos.
+
+```json
+[
+  {"id":"voz-local","stage":"speech","model":"voz-es","url":"http://127.0.0.1:8080/v1/audio/transcriptions","secondMicros":0,"timeoutMs":30000,"retries":1},
+  {"id":"texto-local","stage":"interpret","model":"texto-es","url":"http://127.0.0.1:8081/v1/chat/completions","inputMicros":0,"outputMicros":0,"timeoutMs":30000,"retries":1}
+]
+```
+
+En contenedores, la dirección de loopback pertenece al propio contenedor. Para un servicio remoto usa HTTPS y un secreto como `"key":"ASSISTANT_VOZ_KEY"`. El catálogo solo puede editarse en el servidor. Se rechazan redirecciones y credenciales en URL. Evalúa elegibilidad, tratamiento de datos, precisión del español y costes reales antes de habilitar un servicio. Un cambio de destinos de grupo, modo, modelos o retención invalida la aceptación anterior. Activar el chat directo propio no afecta al resto de miembros. Renueva el consentimiento tras cualquier cambio de destino. Los proveedores alternativos deben seleccionarse expresamente.
+
+El propietario elige modelos, respaldo, usuarios, límites diarios, presupuesto, caducidad y retención en Ajustes. El presupuesto se mide en millonésimas de USD. `secondMicros` se factura por segundo con mínimo opcional `minimumSeconds`. `inputMicros` y `outputMicros` son el precio de un millón de tokens en esas unidades. Cada intento reserva consumo antes de llamar, bajo bloqueo de la configuración. Si hay métricas se ajusta la reserva. Si se desconoce el consumo se mantiene el importe reservado. Un presupuesto de cero admite modelos con precio configurado cero. El presupuesto es una estimación de Eco. Fija también límites de facturación en el proveedor.
+
+## Configurar OpenAI por organización
+
+1. Comprueba el saldo en [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants). El [beneficio de API de ChatGPT](https://developers.openai.com/api/docs/guides/chatgpt-api-credits) se comparte entre proyectos de la organización de OpenAI vinculada. El primer abono puede ser proporcional. El saldo promocional caduca al cerrar el ciclo y, al agotarse, pueden empezar a consumirse créditos comprados. El beneficio excluye el uso de Codex con clave de API.
+2. Crea un proyecto exclusivo en [OpenAI Platform](https://platform.openai.com/settings/organization/projects). En **Members → + Service account** crea una cuenta de servicio. Guarda la clave en tu gestor de contraseñas. En **API Keys** limita sus permisos a las dos solicitudes indicadas abajo. En **Limits** configura el gasto mensual y activa **Enforce a hard limit**. Para la primera prueba recomendamos 2 USD o menos según tu saldo. Desactiva la recarga automática si no deseas comprar crédito. Puede haber un pequeño exceso mientras se aplica el límite. Consulta la [guía de proyectos](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform).
+3. Como propietario de la organización de Eco, abre **Ajustes → Asistente de Telegram → Clave de OpenAI**. Verifica el nombre de la organización y guarda la clave por HTTPS. El guardado valida el formato y cifra el secreto sin llamar a OpenAI. La primera petición real comprobará el acceso al proveedor.
+4. En **Ajustes de la organización** elige los modelos, revisa el presupuesto y limita los usuarios autorizados a tu propia cuenta para una prueba individual. Una lista vacía habilita a todos los miembros con permiso de escritura. Guarda los ajustes y el consentimiento personal. Activa el chat directo si lo deseas. El flujo funciona sin una sesión de Codex.
+
+La transcripción usa [gpt-transcribe](https://developers.openai.com/api/docs/models/gpt-transcribe) en `POST /v1/audio/transcriptions`. La interpretación usa [gpt-6-luna](https://developers.openai.com/api/docs/models/gpt-6-luna) en `POST /v1/chat/completions` con esquema estricto y `store: false`. La integración de OpenAI de esta versión cubre voz y texto. Los documentos siguen sus propios adaptadores. Eco estima el coste por mes natural. Desconoce el saldo y la fecha de renovación de OpenAI.
+
+### Operación y rotación
+
+- Antes de habilitar esta función, aprovisiona `ASSISTANT_CREDENTIAL_KEY` en el servidor con el mismo valor en todas las instancias. Sin ella se bloquean las altas y sustituciones. Aún es posible quitar una clave. No cambies la clave maestra sin migrar los datos cifrados o volver a configurar cada credencial. Conserva una copia protegida separada de la base de datos.
+- Los modelos oficiales se ofrecen únicamente con una credencial propia y el cifrado configurado. El prefijo `eco.openai.` y el dominio `api.openai.com` están reservados. Si utilizabas ese dominio en el catálogo global, retíralo antes de actualizar y migra la clave a su organización. Las tarifas y los destinos se definen en `openai-models.ts`.
+- Solo el propietario puede consultar o modificar la configuración de la clave en `/assistant/openai`. GET devuelve indicadores, versión y fecha. PATCH comprueba la versión antes de guardar, sustituir o eliminar. AES-256-GCM vincula el secreto a la organización, proveedor y versión. La auditoría guarda acción y estado junto a la identidad y fecha. Evita trazas de cuerpos y cabeceras de autorización en el proxy, servidor y monitorización.
+- Reemplazar una clave con modelos seleccionados invalida el consentimiento. Quitarla deshabilita el asistente de esa organización si tenía OpenAI seleccionado. Las peticiones ya enviadas pueden haber generado consumo. Revoca la clave antigua también en OpenAI.
+
+## Flujo y seguridad
+
+1. El webhook valida el secreto y persiste un sobre cifrado en TelegramInbox antes de devolver éxito. Una actualización se identifica por updateId, para el único bot de la instalación. El trabajador conserva el orden de trabajos disponibles por usuario, grupo y tema. Puede haber cuatro actores en paralelo. Los reintentos tienen espera creciente y recuperación por vencimiento de concesión.
+2. Las entradas tienen clave por chat y mensaje. La voz se descarga en memoria desde Telegram, hasta 20 MB y cinco minutos. Los audios no se archivan en Eco. Se registra una referencia y se elimina el búfer tras el uso. Las transcripciones se cifran y la limpieza periódica vence las copias locales. Los datos estructurados, las versiones y la auditoría financiera se conservan por separado. Los mensajes en Telegram y el tratamiento del proveedor tienen sus propias políticas.
+3. En grupos normales la IA recibe menciones, comandos propios y respuestas dirigidas al bot o a un formulario vigente. El atajo simple `700 agua` se mantiene tradicional en ese modo. En un tema dedicado o chat directo los textos y audios autorizados van al asistente. En grupos, `/clasico` permite pedir el canal tradicional. El modo de privacidad de Telegram puede impedir la recepción de mensajes espontáneos. No se borra automáticamente una conversación de grupo.
+4. El orquestador separa cláusulas con intención reconocible. Consultas, simulaciones, inspecciones y configuración usan herramientas tipadas con permisos vigentes. Los resultados se envían al usuario vinculado por privado. Un problema en el envío privado nunca autoriza publicar saldos en el grupo. Los formularios, la revisión de ese tema y los avisos tradicionales siguen visibles al grupo. Autoriza solo grupos financieros apropiados.
+5. La extracción financiera acepta exclusivamente datos estructurados con campos reconocidos y evidencia. Los cálculos y la selección de entidades se resuelven en el servidor. No se envía al proveedor el historial del libro ni se le entregan herramientas de escritura. Las preferencias y los alias son personales. Se guardan al aceptar la sugerencia o al editar Ajustes. Usa `/olvidar` para borrar el contexto de consulta de ese tema.
+6. Hay hasta 25 borradores por lote. Responde a la vista correspondiente para corregir. Usa los botones para seleccionar, separar, agrupar, añadir, editar, pausar o cancelar. Recupera vistas con `/borradores` y el código. Una confirmación de lote que excedería el límite de Telegram se divide manualmente en selecciones más pequeñas.
+7. Un borrador pasa de DRAFT a SENDING al confirmar. La transacción de cada operación registra el identificador único en la cabecera, actualiza el borrador a SUBMITTED, registra auditoría y encola la actualización de Telegram. Un reinicio recupera envíos pendientes. Las operaciones independientes pueden tener resultados distintos. Ambas partes de un par se procesan juntas.
+8. Las operaciones asistidas siempre entran en PENDING, también las de un propietario y los reenvíos. Solo una acción de revisión humana puede contabilizarlas. Si hay otro revisor en la organización el autor no puede aprobar la suya. Los pagos pendientes reservan capacidad, sin reducir saldos reales. Corregir una operación ya contabilizada o borrarla por orden de la IA no está habilitado. Requeriría una nueva acción versionada en Aprobaciones, con snapshot, bloqueo y revisión manual.
+9. La web y Android consultan la bandeja abierta periódicamente. El servidor bloquea por operación y comprueba membresía, versión, período, moneda y referencias. En Telegram, una bandeja de salida se publica después del commit y se vuelve a intentar si falla. Revisar filas con ocho intentos agotados antes de reactivar la entrega. Los identificadores financieros impiden duplicar asientos aunque Telegram pueda duplicar una notificación tras un fallo de red.
+
+## Documentos
+
+Adjunta un archivo con pie `/importar`. Se admiten CSV UTF-8 de hasta 128 KiB, una línea por operación y hasta 25 operaciones. Se aceptan comas o punto y coma como separador y comillas dobles. Todas las columnas deben estar reconocidas. No se evalúan fórmulas ni se ejecutan archivos. Para cantidades usa un importe positivo y tipo separado.
+
+```csv
+tipo;importe;descripcion;fecha;cuenta;moneda;categoria
+gasto;125,50;Agua;2026-01-09;Caja;MN;Servicios
+```
+
+El archivo puede indicar también destino, recibes, moneda_destino, persona, sentido, deuda, vencimiento, proyecto, etiqueta y nota. El servidor conserva la referencia del mensaje y huella del archivo. El CSV produce borradores revisables. La confirmación busca coincidencias con el libro. La selección permite excluir filas ya registradas.
+
+El adaptador de chat tiene soporte opcional para `documents` con formatos `jpeg`, `png`, `pdf` o `xlsx`. Habilita solo los que el servidor de modelos realmente admita. Debe aceptar contenido de imagen o archivo en base64, devolver CSV estructurado y aplicar un límite de entrada conocido `documentTokenLimit`. Ese límite se utiliza para reservar presupuesto. El máximo de archivo es 4 MiB. No hay lector binario local de Excel ni OCR integrado. Un proveedor sin esa capacidad se omite. Revisa cada fila y el total contra el documento original. La extracción de un modelo puede omitir o confundir líneas. No se importan automáticamente movimientos ni se corrigen discrepancias.
+
+## Extensión y mantenimiento
+
+- En `modules/assistant/operations.ts` define el esquema y la evidencia. En `capabilities.ts` registra el tipo, campos, versión, DTO y servicio responsable. Añade validación determinista y casos de prueba al dominio antes de presentar una intención nueva. Para nuevos ApprovalKind actualiza también los contratos compartidos y los clientes.
+- Para nuevas lecturas amplía `queries/intent.ts` y el registro de informes de `queries/reports.ts`. Declara filtros admitidos y limita período y filas. Prueba autorización y que el libro no cambie. Los informes programados son independientes del contexto interactivo. Las simulaciones distinguen hechos y supuestos.
+- Las conciliaciones consideran el signo de la diferencia y hasta tres movimientos independientes. La similitud es local y explicable. No hay embeddings externos ni correcciones automáticas. Para nuevos tipos de alerta amplía `alerts/definition.ts` y `alerts/evaluate.ts`, conservando la deduplicación de entregas.
+- Para modelos compatibles cambia el catálogo. Para un protocolo nuevo implementa los contratos de `providers.ts`, registra el adaptador en el módulo e incluye pruebas del esquema, coste, timeout, errores y revocación durante una llamada. No agregues acceso a Prisma ni métodos financieros al proveedor.
+- El panel de mejoras está restringido al propietario. Muestra propuestas por frecuencia, evidencia, esfuerzo y riesgo. Permite aceptar, descartar, reabrir y copiar una propuesta o un borrador de skill. No se ejecuta ni se transmite código. `/opinion util`, `/opinion incorrecto` y `/opinion falso positivo` recogen señales voluntarias. La frecuencia de correcciones o de opiniones no equivale a precisión estadística. Para medir precisión se necesita un corpus anotado y representativo con evaluación humana.
+- Para comparar versiones, conserva casos sintéticos y resultados esperados de `operations.spec.ts`, `flow.spec.ts`, `providers.spec.ts`, `queries` e `inspection`. Versiona el esquema y el identificador TOOL_VERSION. Evalúa cada versión contra los mismos casos, comparando cantidades en centavos, moneda, entidades, falsos positivos, llamadas y latencia. Los modelos externos deben verificarse por separado con material autorizado.
+- Las cuatro skills de desarrollo se encuentran en `.agents/skills/`. La de dominio incluye las aprobaciones. Las capacidades operativas viven exclusivamente en TypeScript.
+
+## Verificación y migraciones
+
+Las migraciones aditivas `7_asistente` y `8_herramientas` agregan procedencia, versiones, buzones de trabajo, borradores, preferencias, consultas, alertas y métricas. La migración `9_escucha_telegram` añade el modo y la fecha de activación del destino y un vínculo personal único. Los temas existentes quedan en modo normal. La nueva versión del consentimiento requiere aceptarlo de nuevo. La migración `10_claves_organizacion` crea la tabla de credenciales cifradas con una fila por organización. Los movimientos existentes conservan su estado. La cuenta de producción requiere un respaldo verificado y una publicación autorizada por CI/CD. No ejecutes las pruebas de integración sobre esa base.
+
+Usa una base PostgreSQL local, temporal, exclusiva y con nombre terminado en `_test`. Desde `apps/api`, con DATABASE_URL apuntando exclusivamente a esa base, aplica `pnpm exec prisma migrate deploy --schema src/prisma/schema.prisma`. Genera el cliente con `pnpm exec prisma generate --schema src/prisma/schema.prisma`. Configura ECO_TEST_DATABASE_URL con la misma URL y RATES_SYNC en off. Ejecuta `pnpm exec jest --runInBand` y `pnpm run build`. Ejecuta también pruebas y compilación de web y shared. Deja la verificación nativa para cuando se retome Android. La prueba integral utiliza Fastify, la cola real y PostgreSQL, sustituyendo el transporte Telegram y los modelos por dobles controlados.
+
+## Web de escritorio y navegador móvil
+
+En `apps/web` ejecuta `pnpm test` y `pnpm run build`. Con Playwright y su Chromium disponibles ejecuta `node scripts/check-asistente.cjs`. Si el entorno proporciona otro ejecutable compatible, se puede indicar mediante `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. La prueba carga la compilación de `dist`, intercepta las peticiones con datos ficticios y deja las capturas en la carpeta temporal que indica al comenzar.
+
+Se prueban el consentimiento y los alias, los límites de consumo, la revocación de un tema, los avisos largos, la aprobación múltiple con fallo parcial y el rechazo de versiones antiguas. Una pérdida de permisos durante la edición debe retirar de pantalla los detalles y cerrar los diálogos. Las pruebas de `tests/assistantSession.test.mjs` fuerzan cambios de organización, de cuenta y de rol mientras una petición está en curso, incluida la renovación simultánea de sesión.
+
+## Comprobación de voz local
+
+Con la API ya compilada, `node scripts/check-asistente-voz.mjs carpeta puerto modelo` en `apps/api` prueba el adaptador de Eco contra un servicio compatible en `127.0.0.1`. Usa exclusivamente seis muestras sintéticas Ogg Opus llamadas `p0.ogg` a `p5.ogg`, en el orden de las frases de referencia incluidas en el script. La herramienta comprueba las palabras y cifras esperadas y la separación entre consulta, registro y petición mixta. Devuelve un código de salida distinto de cero si falla algún caso. No necesita tokens ni acceso a Eco, a Telegram o a la base de datos.
+
+La prueba del 19 de diciembre utilizó Piper 1.3.0, voz es_MX-ald-medium, y whisper.cpp con un hilo en CPU. Tiny superó 1 de 6 casos completos y Small Q5_1 superó 2 de 6. Los dos separaron bien el tipo general de las seis intenciones, pero hubo fallos en palabras y cantidades. En una muestra Small devolvió 1000 en lugar de 3000. Las seis muestras no son representativas del español cubano ni constituyen una medición de precisión en uso real. Los modelos siguen desactivados. La confirmación de voz llama la atención sobre las cifras y las monedas sin publicar la transcripción en el grupo. Validar los modelos candidatos con un conjunto de audios autorizados que cubra cifras, acentos y ruido antes de elegir uno.
+
+## Registro de validación local
+
+Se aplicaron las once migraciones en una base temporal PostgreSQL 16 vacía. La ejecución final de la API pasó 503 pruebas de 37 suites, incluidas las pruebas con PostgreSQL. Se comprobaron la recepción HTTP con Fastify, chat directo sin grupos, cambio explícito entre dos organizaciones, modos de escucha, claves de dos organizaciones en paralelo, roles, rotación simultánea, revocación, errores HTTP sin secretos, idempotencia, recuperación, audios consecutivos, peticiones mixtas, correcciones, selección de lote, documentos CSV, origen PENDING, seis tipos financieros, pagos y aprobaciones simultáneas, cierres, cambios de moneda, permisos y aislamiento. La prueba de saldo de apertura usa un reloj fijo y fechas explícitas para evitar que cruzar la medianoche de APP_TZ altere los datos de prueba.
+
+TypeScript y las compilaciones de API, shared y web pasaron. La web pasó 49 pruebas en seis suites y los controles de navegador con Chromium en 320, 390, 768 y 1366 px con datos de prueba y temas claro y oscuro. Antes de la pausa Android pasó 73 pruebas de JVM de la variante de prueba. Se validaron las cuatro skills con quick_validate.py. No se pudo ejecutar un lint real de API porque el repositorio no incluye configuración de ESLint. El script web de lint solo imprime un texto. Vite advierte sobre paquetes de más de 500 kB.
+
+Quedan pendientes la validación en Telegram real, la prueba en Android físico y la evaluación con audios cubanos y documentos autorizados frente a proveedores reales. Los servicios externos se simularon. La prueba de voz local se ejecutó por separado con datos sintéticos. El entorno de pruebas se retiró. No se publicó en producción.

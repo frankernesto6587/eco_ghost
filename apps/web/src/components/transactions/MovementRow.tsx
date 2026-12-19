@@ -40,7 +40,7 @@ export function MovementStatus({ tx }: { tx: DashboardTransaction }) {
     </span>
   ) : (
     <span className={s.status} title={tx.rejectionReason ?? undefined}>
-      <XCircle size={12} />Rechazado
+      <XCircle size={12} />{tx.correctionRequested ? 'Por corregir' : 'Rechazado'}
     </span>
   );
 }

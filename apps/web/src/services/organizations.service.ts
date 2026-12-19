@@ -60,6 +60,11 @@ export const organizationsService = {
     await api.delete(`/organizations/${orgId}/members/${memberId}`);
   },
 
+  async generateTelegramPairing(orgId: string) {
+    const { data } = await api.post<{ code: string; expiresAt: string }>(`/organizations/${orgId}/telegram-pairing`);
+    return { ...data, orgId };
+  },
+
   async disconnectTelegram(orgId: string) {
     const { data } = await api.post(`/organizations/${orgId}/disconnect-telegram`);
     return data;

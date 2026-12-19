@@ -37,9 +37,9 @@ function Notices({ overview }: { overview: DashboardOverview }) {
           <Info size={17} />
           <span>{[
             review && (review === 1 ? '1 movimiento por aprobar' : review + ' movimientos por aprobar'),
-            rejected && (rejected === 1 ? '1 envío rechazado' : rejected + ' envíos rechazados'),
+            rejected && (rejected === 1 ? '1 envío por revisar' : rejected + ' envíos por revisar'),
           ].filter(Boolean).join(' · ')}. Solo se incluyen movimientos aprobados en los saldos.</span>
-          <Link to="/approvals" className={w.link}>Revisar <ArrowRight size={14} /></Link>
+          <Link to={rejected && !review ? '/approvals?scope=mine' : '/approvals'} className={w.link}>Revisar <ArrowRight size={14} /></Link>
         </div>
       )}
       {missing > 0 && (

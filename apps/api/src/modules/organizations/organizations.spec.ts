@@ -41,6 +41,7 @@ describe('OrganizationsController guards', () => {
     'remove',
     'regenerateToken',
     'disconnectTelegram',
+    'generateTelegramPairing',
     'getMembers',
     'updateMemberRole',
     'removeMember',

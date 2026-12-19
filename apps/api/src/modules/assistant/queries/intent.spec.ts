@@ -1,0 +1,90 @@
+import { Catalog, cleaned, context, Context, plan } from './intent';
+import { Clarify, parsePeriod } from './period';
+import { convert, descendants } from './reports';
+
+const now = new Date('2026-03-21T16:00:00Z');
+const categories = [
+  {id:'a',name:'Ocio',parentId:null},
+  {id:'b',name:'Gimnasio',parentId:'a'},
+  {id:'c',name:'Tenis',parentId:'b'},
+];
+const data: Catalog = {
+  account:[{id:'x',name:'Caja',currency:'MN',isActive:true}],
+  category:categories, except:categories, project:[{id:'p',name:'Casa'}],
+  tag:[{id:'t',name:'Vacaciones'}],author:[{id:'u',name:'Ana'}],person:[{id:'z',name:'Pedro'}],
+};
+const parse = (s:string, prior?:Context) => plan(cleaned(s),now,data,{gym:'Gimnasio'},prior);
+
+describe('consultas locales en español',()=>{
+  it('resuelve el dictado «cuánto gasten» solo como consulta y comprueba el catálogo',()=>{
+    expect(parse('¿Cuánto gasten ocio este mes?')).toEqual(parse('¿Cuánto gasté en ocio este mes?'));
+    expect(cleaned('Registra cuánto gasten mañana')).toBe('registra cuanto gasten manana');
+    expect(() => parse('¿Cuánto gasten Superdesconocido este mes?')).toThrow(Clarify);
+  });
+  it('mantiene solo contexto tipado en la secuencia y el alias',()=>{
+    const first=parse('¿Cuánto gasté en ocio este mes?')!;
+    expect(first).toMatchObject({kind:'spend',filters:{category:'a'},range:{from:'2026-03-01',to:'2026-03-31'}});
+    const last=parse('¿Y el mes pasado?',context(first))!;
+    expect(last).toMatchObject({kind:'spend',filters:{category:'a'},range:{from:'2026-02-01',to:'2026-02-28'}});
+    const largest=parse('¿Cuál fue el mayor gasto?',context(last))!;
+    expect(largest).toMatchObject({kind:'largest',filters:{category:'a'},range:last.range});
+    expect(parse('Excluye el gimnasio',context(largest))).toMatchObject({kind:'largest',filters:{category:'a',except:'b'}});
+    expect(parse('gastos de gym ayer')).toMatchObject({kind:'spend',filters:{category:'b'},range:{from:'2026-03-20'}});
+    expect(context({...first,filters:{sql:'select'}})).toBeUndefined();
+    expect(context({...first,filters:{currency:'XXX'}})).toBeUndefined();
+    expect(parse('¿Cuánto tengo disponible?',context(last))).toMatchObject({kind:'accounts',dated:false,filters:{}});
+  });
+  it.each([
+    ['amanecer y gastos de hoy y 5 días atrás','2026-03-16'],
+    ['con cuánto amanecí los últimos 5 días','2026-03-17'],
+    ['¿Con cuánto amanecí los últimos cinco días?','2026-03-17'],
+    ['tabla del amanecer de hoy y seis días atrás','2026-03-15'],
+    ['amanecer y gastos de hoy','2026-03-21'],
+  ])('cuenta días de apertura sin repetir hoy en %s',(text,from)=>{
+    expect(parse(text)).toMatchObject({kind:'opening',range:{from,to:'2026-03-21'}});
+  });
+  it.each([
+    ['¿Quién me debe dinero?', 'owed'],['¿Cuánto he cambiado este mes?','exchange'],
+    ['¿A qué tasa promedio compré dólares?', 'rate'],['¿Qué cuentas tienen saldo negativo?','negative'],
+    ['¿Cómo ha evolucionado mi patrimonio?', 'wealth'],['¿Qué operaciones tengo pendientes de aprobar?','queue'],
+    ['¿Cómo quedarían mis cuentas si gasto 500 dólares?', 'simSpend'],
+    ['¿Qué pasa si pago todas mis deudas pendientes?', 'simPay'],
+    ['¿Cuánto podría gastar este mes según mis hábitos?', 'habits'],
+    ['¿Cómo quedaría mi presupuesto si reduzco los gastos de ocio un 10%?', 'simReduce'],
+    ['¿Qué efecto tendría si cambio 500 USD a MN a tasa 400?', 'simFx'],
+    ['¿Con cuánto dinero amanecí hoy sin contar los gastos registrados hoy?', 'opening'],
+    ['¿Con cuánto dinero amanecí hoy?', 'opening'],['saldo al amanecer','opening'],
+    ['cuánto tenía al empezar el día sin contar operaciones registradas hoy','opening'],
+    ['¿Cómo van mis presupuestos?', 'budget'],['¿Qué gastos son recurrentes?', 'recurring'],
+    ['¿Dónde puedo ahorrar?', 'saving'],['¿Qué gastos están sin categoría?', 'quality'],
+    ['¿Cómo evolucionan mis gastos?', 'trend'], ['¿Cuánto le debo a Pedro?', 'owing'],
+    ['gastos últimos 7 días','spend'], ['resumen ayer','summary'],['ingresos mes pasado','income'],
+  ])('identifica %s',(s,kind)=>expect(parse(s)?.kind).toBe(kind));
+  it('resuelve campos reales, fechas, moneda y subárboles',()=>{
+    expect(parse('gastos en la cuenta Caja, categoría Ocio, etiqueta Vacaciones, proyecto Casa, usuario Ana en MN')).toMatchObject({
+      filters:{currency:'MN',account:'x',category:'a',tag:'t',project:'p',author:'u'},
+    });
+    expect(parse('¿Cuánto gasté comparado con el mes anterior?')).toMatchObject({
+      range:{from:'2026-03-01'},compare:{from:'2026-02-01',to:'2026-02-28'},
+    });
+    expect(parsePeriod('del 01/02/2026 al 14/02/2026', now).span).toEqual({from:'2026-02-01',to:'2026-02-14'});
+    expect(parsePeriod('compara febrero de 2026 vs enero de 2026',now).against).toEqual({from:'2026-01-01',to:'2026-01-31'});
+    expect(parsePeriod('compara ayer vs hoy',now).against).toEqual({from:'2026-03-21',to:'2026-03-21'});
+    expect(descendants(data.category,'a')).toEqual(['a','b','c']);
+  });
+  it.each(['gastos en cine','gastos en cuenta oculta','gastos del 30/02/2026','gastos últimos 500 días',
+    'gastos MN y USD','¿Cómo quedaría mi presupuesto si reduzco los gastos de ocio?',
+    '¿Qué efecto tendría un cambio de moneda a determinada tasa?', 'si cambio 500 USD a 300 MN',
+    'si gasto 1 USD y 2 USD','gastos pendientes y rechazados','gastos de más de 100 USD',
+    'amanecer y gastos de hoy y 7 días atrás','amanecí los últimos 8 días','saldo al amanecer este mes',
+    'si gasto 500','si cambio 500 MN a USD','si cambio 50 USD a MN a tasa 0',
+    '¿Y el mes pasado?', 'si pago 100 de todas mis deudas pendientes'])('solicita aclaración para %s',s=>{
+    expect(()=>parse(s)).toThrow(Clarify);
+  });
+  it('no inventa reglas ni acepta texto de escritura como consulta',()=>{
+    for(const s of ['3000 gym','gasté 3000','aprueba todo','anota gasto 200 MN','SELECT * FROM transactions']) expect(parse(s)).toBeNull();
+    expect(convert(1001,'2.5')).toBe(2503);
+    expect(convert(50000,'400')).toBe(20000000);
+    expect(()=>convert(2147483647,'2')).toThrow(Clarify);
+  });
+});

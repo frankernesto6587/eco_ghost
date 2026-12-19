@@ -1,6 +1,7 @@
 /* ═══════ PAGE ═══════ */
 .page {
   max-width: 980px;
+  min-width: 0;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -82,10 +83,12 @@
   flex-wrap: wrap;
   gap: 4px 12px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .reason {
   grid-column: 1 / -1;
+  overflow-wrap: anywhere;
   background: var(--eco-neg-soft);
   color: var(--eco-neg);
   border-radius: var(--eco-radius-sm);
@@ -114,6 +117,11 @@
 }
 
 .notesTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   font-size: 11px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -123,12 +131,22 @@
 }
 
 .note {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
   gap: 10px;
+  overflow-wrap: anywhere;
   padding: 8px 0;
   border-bottom: 1px solid var(--eco-line-soft);
   font-size: 13px;
   color: var(--eco-fg2);
+}
+
+.noteDate {
+  color: var(--eco-fg4);
+}
+
+.dialog {
+  overflow-wrap: anywhere;
 }
 
 .noteUnread {
@@ -138,10 +156,102 @@
 
 @media (max-width: 600px) {
   .card {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .amount {
     text-align: left;
     grid-row: auto;
   }
+  .note {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    padding: 12px 0;
+  }
+  .noteDate {
+    font-size: 12px;
+  }
+}
+
+.batch {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px;
+  margin: 12px 0;
+  border: 1px solid var(--eco-line);
+  border-radius: var(--eco-radius);
+  background: var(--eco-surface);
+  color: var(--eco-fg2);
+  font-size: 13px;
+}
+
+.batch > span:first-child {
+  margin-right: auto;
+}
+
+@media (max-width: 767px) {
+  .batch {
+    top: calc(60px + env(safe-area-inset-top, 0px));
+    gap: 4px;
+  }
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .page :global(.ant-btn),
+  .dialog :global(.ant-modal-footer .ant-btn),
+  .dialog :global(.ant-modal-close),
+  .pageHead :global(.ant-segmented-item-label),
+  .top :global(.ant-checkbox-wrapper) {
+    min-height: 44px;
+    min-width: 44px;
+    max-width: 100%;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .top :global(.ant-checkbox-wrapper),
+  .pageHead :global(.ant-segmented-item-label) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .pageHead :global(.ant-segmented) {
+    max-width: 100%;
+  }
+
+  .pageHead :global(.ant-segmented-item-label) {
+    line-height: 1.3;
+  }
+}
+
+.summary {
+  overflow-y: auto;
+  max-height: 52dvh;
+  list-style: none;
+  padding: 0;
+}
+
+.summary li {
+  border-top: 1px solid var(--eco-line);
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+
+.summary small,
+.comment {
+  overflow-wrap: anywhere;
+  color: var(--eco-fg3);
+  font-size: 13px;
+}
+
+.comment {
+  grid-column: 1 / -1;
+  white-space: pre-line;
 }

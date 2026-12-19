@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Navigate, Outlet } from 'react-router-dom';
 import { Spin } from 'antd';
+import { isCancel } from 'axios';
 import { useAuthStore } from '@/store/auth.store';
 import { authService } from '@/services/auth.service';
 
@@ -14,19 +15,22 @@ export function ProtectedRoute() {
   // On page refresh, tokens exist but user/organizations are lost.
   // Fetch profile to restore them.
   useEffect(() => {
+    let active = true;
     if (tokens?.accessToken && !user) {
       authService
         .getProfile()
         .then(({ user: freshUser, organizations }) => {
-          setAuth(freshUser, tokens, organizations);
+          const current = useAuthStore.getState();
+          if (active && current.tokens && !current.user) setAuth(freshUser, current.tokens, organizations);
         })
-        .catch(() => {
-          logout();
+        .catch((error) => {
+          if (active && !isCancel(error)) logout();
         })
         .finally(() => {
-          setLoading(false);
+          if (active) setLoading(false);
         });
     }
+    return () => { active = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!tokens?.accessToken) {

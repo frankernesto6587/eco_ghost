@@ -5,6 +5,7 @@ import {
   IsOptional,
   IsString,
   Min,
+  Max,
   MinLength,
 } from 'class-validator';
 
@@ -12,10 +13,11 @@ export class AddPaymentDto {
   @ApiProperty({ example: 25000, description: 'Payment amount in centavos' })
   @IsInt()
   @Min(1)
+  @Max(2147483647)
   amount: number;
 
   @ApiProperty({ example: '2026-02-22' })
-  @IsDateString()
+  @IsDateString({ strict: true })
   date: string;
 
   @ApiPropertyOptional({ example: 'First installment' })

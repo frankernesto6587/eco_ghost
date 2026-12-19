@@ -12,6 +12,7 @@ import { transactionsService, type Transaction, type TransactionFilters } from '
 import { accountsService } from '@/services/accounts.service';
 import { categoriesService } from '@/services/categories.service';
 import { invalidateMoneyQueries } from '@/lib/invalidateMoney';
+import { requiresApprovalScreen } from '@/lib/approvals';
 import { normalizeAmountInput } from '@/lib/formatters';
 import { exportTransactionPage } from '@/lib/transactionCsv';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -182,7 +183,7 @@ export default function TransactionsPage() {
     });
   }
 
-  const selectable = (tx: Transaction) => !viewDeleted && (
+  const selectable = (tx: Transaction) => !viewDeleted && !requiresApprovalScreen(tx) && (
     canEditTx || (canWrite && tx.createdBy === userId && tx.status !== 'APPROVED')
   );
   const eligible = rows.filter(selectable);
@@ -352,7 +353,7 @@ export default function TransactionsPage() {
                   <MovementRow tx={tx} onOpen={() => setDialog(tx)}
                     reportCurrency={!viewDeleted ? summary.data?.report?.currency : undefined}
                     deletedAt={viewDeleted ? tx.deletedAt : null} deleteReason={tx.deleteReason}
-                    onRestore={viewDeleted && canEditTx ? () => confirmRestore(tx) : undefined}
+                    onRestore={viewDeleted && canEditTx && !requiresApprovalScreen(tx) ? () => confirmRestore(tx) : undefined}
                     groupedByDate={groupDays}
                     checked={showChecks ? selected.includes(tx.id) : undefined}
                     onSelect={showChecks && selectable(tx) ? () => {

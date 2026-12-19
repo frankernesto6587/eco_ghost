@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { Modal, Form, Input, Select, DatePicker, App } from 'antd';
 import { AmountField } from '@/components/common/CalculationInput';
 import { amountInCents, formatScaled, type NumberDraft } from '@/lib/calculation';
@@ -8,6 +9,8 @@ import { debtsService, type CreateDebtDto, type UpdateDebtDto, type AddPaymentDt
 import { accountsService } from '@/services/accounts.service';
 import type { Account } from '@/services/accounts.service';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useAuthStore } from '@/store/auth.store';
+import { approvedDebts, approvalRefreshMs } from '@/lib/approvals';
 import { useUIStore, type DebtStatusFilter } from '@/store/ui.store';
 import { invalidateMoneyQueries } from '@/lib/invalidateMoney';
 import { formatCurrency, formatDate, formatRelativeDate } from '@/lib/formatters';
@@ -24,6 +27,7 @@ interface Debt {
   paidAmount: number;
   type: DebtType;
   status: DebtStatus;
+  approvalStatus: 'PENDING' | 'REJECTED' | 'APPROVED';
   dueDate?: string;
   createdAt: string;
   updatedAt: string;
@@ -37,6 +41,7 @@ interface DebtDetail extends Debt {
 
 interface DebtTransaction {
   id: string;
+  status: 'PENDING' | 'REJECTED' | 'APPROVED';
   date: string;
   description?: string;
   amount: number;
@@ -79,6 +84,13 @@ function getInitials(name: string): string {
 }
 
 export default function DebtsPage() {
+  const orgId = useAuthStore((s) => s.currentOrg?.id);
+  const userId = useAuthStore((s) => s.user?.id);
+  if (!orgId || !userId) return null;
+  return <DebtList key={`${orgId}:${userId}`} orgId={orgId} userId={userId} />;
+}
+
+function DebtList({ orgId, userId }: { orgId: string; userId: string }) {
   const { message } = App.useApp();
   // Borrar una deuda (y sus movimientos) es de propietario o admin, como borrar movimientos
   const { canWrite, canEditTx } = usePermissions();
@@ -98,21 +110,30 @@ export default function DebtsPage() {
   const [paymentForm] = Form.useForm();
 
   // --- Queries ---
-  const { data: debts = [], isLoading } = useQuery<Debt[]>({
-    queryKey: ['debts'],
+  const { data: allDebts = [], isLoading } = useQuery<Debt[]>({
+    queryKey: ['debts', orgId, userId],
     queryFn: () => debtsService.getAll(),
+    refetchOnWindowFocus: 'always',
   });
+  const debts = useMemo(() => approvedDebts(allDebts), [allDebts]);
+  const waiting = allDebts.filter((d) => d.approvalStatus === 'PENDING').length;
 
   const { data: accounts = [] } = useQuery<Account[]>({
-    queryKey: ['accounts'],
+    queryKey: ['accounts', orgId],
     queryFn: () => accountsService.getAll(),
   });
 
   const { data: debtDetail } = useQuery<DebtDetail>({
-    queryKey: ['debts', expandedId],
+    queryKey: ['debts', orgId, userId, expandedId],
     queryFn: () => debtsService.getOne(expandedId!),
-    enabled: !!expandedId,
+    enabled: !!expandedId && debts.some((d) => d.id === expandedId),
+    refetchInterval: approvalRefreshMs,
+    refetchOnWindowFocus: 'always',
   });
+  const payments = debtDetail?.transactions.filter((t) =>
+    t.type === (debtDetail.type === DebtType.RECEIVABLE ? 'INCOME' : 'EXPENSE'));
+  const awaitingPayment = payments?.filter((t) => t.status === 'PENDING')
+    .reduce((sum, t) => sum + t.amount, 0) ?? 0;
 
   // --- Filtered data ---
   // Primero el tipo, despues el estado. Los contadores se calculan en medio para
@@ -178,8 +199,8 @@ export default function DebtsPage() {
   // --- Mutations ---
   const createMutation = useMutation({
     mutationFn: (payload: CreateDebtDto) => debtsService.create(payload),
-    onSuccess: () => {
-      message.success('Deuda creada correctamente');
+    onSuccess: (d) => {
+      message.success(d.approvalStatus === 'PENDING' ? 'Deuda enviada a aprobación' : 'Deuda creada correctamente');
       invalidateMoneyQueries(queryClient);
       closeDebtModal();
     },
@@ -210,14 +231,17 @@ export default function DebtsPage() {
   const addPaymentMutation = useMutation({
     mutationFn: ({ id, payload }: { id: string; payload: AddPaymentDto }) =>
       debtsService.addPayment(id, payload),
-    onSuccess: () => {
-      message.success('Pago registrado correctamente');
+    onSuccess: (t) => {
+      message.success(t.status === 'PENDING' ? 'Pago enviado a aprobación' : 'Pago registrado correctamente');
       invalidateMoneyQueries(queryClient);
       paymentForm.resetFields();
       setPaymentModalOpen(false);
       setPaymentDebtId(null);
     },
-    onError: () => message.error('Error al registrar el pago'),
+    onError: () => {
+      message.error('Revisa el saldo y los pagos en espera. No se pudo registrar el pago.');
+      invalidateMoneyQueries(queryClient);
+    },
   });
 
   // --- Handlers ---
@@ -291,7 +315,7 @@ export default function DebtsPage() {
     accountId: string;
     description?: string;
   }) {
-    if (!paymentDebtId) return;
+    if (!paymentDebtId || !paymentDebt || !paymentAvailable) return;
     const payload: AddPaymentDto = {
       amount: amountInCents(values.amount),
       date: values.date.toISOString(),
@@ -321,6 +345,7 @@ export default function DebtsPage() {
   const activeDebts = debts.filter((d) => d.status !== DebtStatus.PAID);
   const paymentDebt = debts.find((d) => d.id === paymentDebtId);
   const paymentRemaining = paymentDebt ? paymentDebt.totalAmount - paymentDebt.paidAmount : 0;
+  const paymentAvailable = Math.max(0, paymentRemaining - awaitingPayment);
   const paymentCurrency = paymentDebt?.currency ?? 'USD';
 
   // Con el filtro por defecto, "No hay deudas registradas" mentiria a quien lo
@@ -358,6 +383,7 @@ export default function DebtsPage() {
           <h1 className={css.pageTitle}>Deudas</h1>
           <div className={css.pageSub}>
             {activeDebts.length} deuda{activeDebts.length !== 1 ? 's' : ''} activa{activeDebts.length !== 1 ? 's' : ''}
+            {canWrite && waiting > 0 && <> · <Link to="/approvals">{waiting} por aprobar</Link></>}
           </div>
         </div>
         <div className={css.pageActions}>
@@ -622,7 +648,7 @@ export default function DebtsPage() {
                       </div>
 
                       {/* Payment history */}
-                      {debtDetail?.transactions?.map((tx) => (
+                      {payments?.filter((t) => t.status === 'APPROVED').map((tx) => (
                         <div key={tx.id} className={`${css.tlEntry} ${css.tlEntryPaid}`}>
                           <div className={css.tlRow}>
                             <div>
@@ -640,11 +666,14 @@ export default function DebtsPage() {
                           </div>
                         </div>
                       ))}
+                      {awaitingPayment > 0 && <div className={css.tlSub}>
+                        Pagos en revisión · {formatCurrency(awaitingPayment, debt.currency)} {debt.currency}. El saldo se actualizará al aprobarlos.
+                      </div>}
                     </div>
 
                     {/* Actions */}
                     <div className={css.pdActions}>
-                      {canWrite && debt.status !== DebtStatus.PAID && (
+                      {canWrite && debtDetail && debt.status !== DebtStatus.PAID && remaining > awaitingPayment && (
                         <button
                           onClick={(e) => { e.stopPropagation(); openPaymentModal(debt.id); }}
                           style={{
@@ -685,7 +714,7 @@ export default function DebtsPage() {
                           Editar
                         </button>
                       )}
-                      {canEditTx && (
+                      {canEditTx && debtDetail && !awaitingPayment && (
                         <button
                           onClick={(e) => { e.stopPropagation(); handleDelete(debt.id); }}
                           style={{
@@ -837,6 +866,7 @@ export default function DebtsPage() {
             color: 'var(--eco-fg3)',
           }}>
             {paymentDebt.personName} · Restante {formatScaled(paymentRemaining)} {paymentCurrency}
+            {awaitingPayment > 0 && <div>Disponible para registrar tras los pagos en revisión · {formatScaled(paymentAvailable)} {paymentCurrency}</div>}
           </div>
         )}
         <Form
@@ -845,7 +875,7 @@ export default function DebtsPage() {
           onFinish={handlePaymentSubmit}
           initialValues={{ date: dayjs() }}
         >
-          <AmountField name="amount" label="Monto" prefix="$" limits={{ max: paymentRemaining / 100 }}
+          <AmountField name="amount" label="Monto" prefix="$" limits={{ max: paymentAvailable / 100 }}
             requiredMessage="El monto es obligatorio" />
 
           <Form.Item

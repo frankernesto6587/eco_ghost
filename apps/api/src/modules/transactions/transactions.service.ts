@@ -1,15 +1,15 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, Role, Transaction, TransactionStatus, TransactionType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { computeAccountBalance } from '../../common/account-balance.util';
 import { parseEntryDate } from '../../common/date-range.util';
 import { assertOrgRefs } from '../../common/org-refs.util';
 import { assertCategoryFits } from '../../common/category-kind.util';
-import { recomputeDebt } from '../../common/debt-balance.util';
-import { Actor, entryWhere, flowWhere, visibleWhere } from '../../common/tx-filters';
-import { assertOpenPeriod } from '../../common/period-lock.util';
-import { decideStatusFor, statusFields } from '../../common/approval-policy';
-import { TelegramService } from '../telegram/telegram.service';
+import { assertDebtCapacity, debtInitialType, getDebt, recomputeDebt } from '../../common/debt-balance.util';
+import { Actor, canApprove, entryWhere, flowWhere, visibleWhere } from '../../common/tx-filters';
+import { assertOpenPeriod, lockLedger } from '../../common/period-lock.util';
+import { TelegramOrigin, assertFinancialDto, decideStatusFor, enqueueApprovalChange, lockWriter, originFields, recordSubmission, statusFields } from '../../common/approval-policy';
+import { canAnnounceDebt, TelegramNotificationsService } from '../telegram/telegram-notifications.service';
 import { AuditService } from '../audit/audit.service';
 import { ValuationService } from '../valuation/valuation.service';
 import { HistoryEntry, describeChanges, referencedIds, snapsOf } from './transaction-history';
@@ -58,7 +58,7 @@ export { TRANSACTION_INCLUDE };
 export class TransactionsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly telegram: TelegramService,
+    private readonly telegram: TelegramNotificationsService,
     private readonly audit: AuditService,
     private readonly valuation: ValuationService,
   ) {}
@@ -68,7 +68,7 @@ export class TransactionsService {
    * entre monedas distintas. Mezclarlos rompe los saldos por moneda y, mas
    * adelante, la valoracion de los cambios.
    */
-  private assertPairCurrencies(type: TransactionType, from: { currency: string }, to: { currency: string }) {
+  assertPairCurrencies(type: TransactionType, from: { currency: string }, to: { currency: string }) {
     if (type === 'TRANSFER' && from.currency !== to.currency) {
       throw new BadRequestException('A transfer must be between accounts of the same currency; use an exchange');
     }
@@ -77,130 +77,87 @@ export class TransactionsService {
     }
   }
 
-  async create(orgId: string, userId: string, dto: CreateTransactionDto) {
-    const accounts = await assertOrgRefs(this.prisma, orgId, {
-      accountIds: [dto.accountId, dto.toAccountId],
-      categoryId: dto.categoryId,
-      projectId: dto.projectId,
-      debtId: dto.debtId,
-      tagIds: dto.tagIds,
-    });
+  private async prepare(
+    db: Prisma.TransactionClient, orgId: string, dto: CreateTransactionDto, lock: boolean,
+  ) {
+    assertFinancialDto(CreateTransactionDto, dto);
     const date = parseEntryDate(dto.date);
-    await assertOpenPeriod(this.prisma, orgId, [date]);
-    const tags = dto.tagIds?.length ? { tags: { create: dto.tagIds.map((tagId) => ({ tagId })) } } : {};
-
+    await assertOpenPeriod(db, orgId, [date]);
+    const accounts = await assertOrgRefs(db, orgId, {
+      accountIds: [dto.accountId, dto.toAccountId], categoryId: dto.categoryId,
+      projectId: dto.projectId, debtId: dto.debtId, tagIds: dto.tagIds,
+    });
+    await assertCategoryFits(db, orgId, dto.categoryId, dto.type);
+    const from = accounts.get(dto.accountId)!;
+    const legs = [{ currency: from.currency, amount: dto.amount }];
     if (isPair(dto.type)) {
-      if (!dto.toAccountId) {
-        throw new BadRequestException(`toAccountId is required for ${dto.type} transactions`);
-      }
-      if (dto.type === 'EXCHANGE' && !dto.toAmount) {
-        throw new BadRequestException('toAmount is required for EXCHANGE transactions');
-      }
-      if (dto.toAccountId === dto.accountId) {
-        throw new BadRequestException('Source and destination accounts must be different');
-      }
-      if (dto.debtId) {
-        throw new BadRequestException('Transfers and exchanges cannot be linked to a debt');
-      }
-      await assertCategoryFits(this.prisma, orgId, dto.categoryId, dto.type);
-      const from = accounts.get(dto.accountId)!;
+      if (!dto.toAccountId) throw new BadRequestException('Indica la cuenta de destino');
+      if (dto.type === 'EXCHANGE' && !dto.toAmount) throw new BadRequestException('Indica el importe que recibes');
+      if (dto.toAccountId === dto.accountId) throw new BadRequestException('Las cuentas deben ser diferentes');
+      if (dto.debtId) throw new BadRequestException('Las transferencias y cambios no admiten deudas');
       const to = accounts.get(dto.toAccountId)!;
       this.assertPairCurrencies(dto.type, from, to);
-      const incAmount = dto.type === 'EXCHANGE' ? dto.toAmount! : dto.amount;
-      const status = await decideStatusFor(this.prisma, orgId, userId, [
-        { currency: from.currency, amount: dto.amount },
-        { currency: to.currency, amount: incAmount },
-      ]);
+      legs.push({ currency: to.currency, amount: dto.type === 'EXCHANGE' ? dto.toAmount! : dto.amount });
+    } else {
+      if (dto.toAccountId || dto.toAmount) throw new BadRequestException('Solo transferencias y cambios tienen destino');
+      if (dto.debtId) {
+        const debt = await getDebt(db, orgId, dto.debtId, lock);
+        if (from.currency !== debt.currency) throw new BadRequestException('La cuenta debe usar la moneda de la deuda');
+        await assertDebtCapacity(db, debt, dto.amount, dto.type);
+      }
+    }
+    return { date, legs };
+  }
 
+  async validateDraft(orgId: string, dto: CreateTransactionDto): Promise<void> {
+    await this.prepare(this.prisma, orgId, dto, false);
+  }
+
+  async create(orgId: string, userId: string, dto: CreateTransactionDto, origin?: TelegramOrigin) {
+    const tx = await this.prisma.$transaction(async (db) => {
+      await lockLedger(db, orgId);
+      const { date, legs } = await this.prepare(db, orgId, dto, true);
+      const status = await decideStatusFor(db, orgId, userId, legs, origin);
+      if (origin?.telegramExpenseId) {
+        // Desvincular el grupo borra estos borradores. Debe serializarse con el alta.
+        const [draft] = await db.$queryRaw<{ id: string }[]>`
+          SELECT id FROM telegram_expense_drafts
+          WHERE id = ${origin.telegramExpenseId} AND "orgId" = ${orgId} AND "userId" = ${userId}
+            AND "telegramId" = ${origin.telegramId} AND state = 'SAVING'
+            AND "accountId" = ${dto.accountId} AND amount = ${dto.amount} AND "categoryId" = ${dto.categoryId ?? null}
+            AND description = ${dto.description} AND currency = ${legs[0].currency} AND "createdAt" = ${date}
+          FOR SHARE`;
+        if (!draft || dto.type !== 'EXPENSE' || dto.debtId) throw new ConflictException('Este gasto ya no está disponible');
+      }
       const shared = {
         ...statusFields(status, userId),
-        date,
-        description: dto.description,
-        type: dto.type,
-        notes: dto.notes,
-        projectId: dto.projectId,
-        orgId,
-        createdBy: userId,
-        ...tags,
+        date, description: dto.description, type: dto.type, notes: dto.notes, projectId: dto.projectId,
+        orgId, createdBy: userId,
+        ...(dto.tagIds?.length && { tags: { create: [...new Set(dto.tagIds)].map((tagId) => ({ tagId })) } }),
       };
-      // Primero la que entra (destino) y luego la que sale, enlazada a ella.
-      const outgoing = await this.prisma.$transaction(async (tx) => {
-        const inc = await tx.transaction.create({
-          data: { ...shared, accountId: dto.toAccountId!, amount: incAmount },
-        });
-        return tx.transaction.create({
-          data: { ...shared, accountId: dto.accountId, amount: dto.amount, linkedTransactionId: inc.id },
-        });
-      });
-
-      const result = await this.prisma.transaction.findUniqueOrThrow({
-        where: { id: outgoing.id },
+      const inc = isPair(dto.type) ? await db.transaction.create({
+        data: { ...shared, ...originFields(origin, false), accountId: dto.toAccountId!, amount: legs[1].amount },
+      }) : null;
+      const head = await db.transaction.create({
+        data: {
+          ...shared, ...originFields(origin), accountId: dto.accountId, amount: dto.amount,
+          categoryId: dto.categoryId, debtId: dto.debtId, linkedTransactionId: inc?.id,
+        },
         include: TRANSACTION_INCLUDE,
       });
-      if (status === TransactionStatus.APPROVED) this.notifyPair(orgId, dto, result);
-      else this.telegram.notifyPending(orgId, userId, result);
-
-      this.audit.log({
-        action: 'CREATE',
-        entity: 'Transaction',
-        entityId: outgoing.id,
-        metadata: { type: dto.type, status },
-        userId,
-        orgId,
-      });
-
-      return result;
-    }
-
-    if (dto.toAccountId || dto.toAmount) {
-      throw new BadRequestException('toAccountId and toAmount are only for TRANSFER and EXCHANGE');
-    }
-    await assertCategoryFits(this.prisma, orgId, dto.categoryId, dto.type);
-    if (dto.debtId) {
-      const debt = await this.prisma.debt.findUniqueOrThrow({ where: { id: dto.debtId } });
-      if (accounts.get(dto.accountId)!.currency !== debt.currency) {
-        throw new BadRequestException(`This debt is in ${debt.currency}; the account must be in the same currency`);
-      }
-      if (debt.approvalStatus !== TransactionStatus.APPROVED) {
-        throw new BadRequestException('This debt is waiting for approval; register payments once it is approved');
-      }
-    }
-    const status = await decideStatusFor(this.prisma, orgId, userId, [
-      { currency: accounts.get(dto.accountId)!.currency, amount: dto.amount },
-    ]);
-
-    // INCOME / EXPENSE
-    const tx = await this.prisma.transaction.create({
-      data: {
-        ...statusFields(status, userId),
-        date,
-        description: dto.description,
-        amount: dto.amount,
-        type: dto.type,
-        notes: dto.notes,
-        categoryId: dto.categoryId,
-        accountId: dto.accountId,
-        projectId: dto.projectId,
-        debtId: dto.debtId,
-        orgId,
-        createdBy: userId,
-        ...tags,
-      },
-      include: TRANSACTION_INCLUDE,
-    });
-    if (dto.debtId) await recomputeDebt(this.prisma, dto.debtId);
-
-    this.audit.log({
-      action: 'CREATE',
-      entity: 'Transaction',
-      entityId: tx.id,
-      metadata: { type: dto.type, status },
-      userId,
-      orgId,
+      if (dto.debtId && status === TransactionStatus.APPROVED) await recomputeDebt(db, dto.debtId);
+      await recordSubmission(db, head);
+      return head;
     });
 
-    if (status !== TransactionStatus.APPROVED) {
+    // Telegram clásico edita su formulario. Para IA la transacción dejó un aviso persistente.
+    if (origin || !await canAnnounceDebt(this.prisma, orgId, tx.debt)) return tx;
+    if (tx.status !== TransactionStatus.APPROVED) {
       this.telegram.notifyPending(orgId, userId, tx);
+      return tx;
+    }
+    if (isPair(dto.type)) {
+      await this.notifyPair(orgId, dto, tx);
       return tx;
     }
 
@@ -370,7 +327,7 @@ export class TransactionsService {
     };
     const user = (userId: string) => users.find((u) => u.id === userId) ?? null;
 
-    // El alta sale del propio movimiento: lo que entra por Telegram no deja registro de CREATE.
+    // El alta sale del movimiento para incluir también registros históricos sin auditoría.
     const created: HistoryEntry = { action: 'CREATE', at: t.createdAt, user: user(t.createdBy), source: t.source, changes: [] };
     const rest = logs.flatMap((l, i): HistoryEntry[] => {
       if (l.action === 'CREATE') return [];
@@ -386,58 +343,72 @@ export class TransactionsService {
   /** Las dos piernas de un par a partir de cualquiera de ellas. */
   async findPair(db: Prisma.TransactionClient, t: Transaction, where: Prisma.TransactionWhereInput = {}): Promise<Pair | null> {
     if (t.linkedTransactionId) {
-      const inc = await db.transaction.findFirst({ where: { id: t.linkedTransactionId, ...where } });
+      const inc = await db.transaction.findFirst({ where: { ...where, id: t.linkedTransactionId, orgId: t.orgId } });
       return inc ? { out: t, inc } : null;
     }
-    const out = await db.transaction.findFirst({ where: { linkedTransactionId: t.id, ...where } });
+    const out = await db.transaction.findFirst({ where: { ...where, linkedTransactionId: t.id, orgId: t.orgId } });
     return out ? { out, inc: t } : null;
   }
 
-  /** Ids de las piernas hermanas de los pares incluidos en `ids`. */
-  private async withPairedIds(db: Prisma.TransactionClient, orgId: string, ids: string[], where: Prisma.TransactionWhereInput) {
-    const rows = await db.transaction.findMany({
-      where: { orgId, ...where, OR: [{ id: { in: ids } }, { linkedTransactionId: { in: ids } }] },
-      select: { id: true, linkedTransactionId: true, type: true },
+  /**
+   * Las rutas generales no deben saltarse autoría, versión o registro de
+   * correcciones. Bloquear deudas y movimientos en orden estable, volver a
+   * leer y comprobar el estado que realmente se va a modificar.
+   */
+  private async lockForChange(
+    tx: Prisma.TransactionClient, orgId: string, ids: string[], userId: string, action: 'update' | 'bulk' | 'delete' | 'restore',
+  ) {
+    await lockLedger(tx, orgId);
+    const member = await lockWriter(tx, orgId, userId);
+    if (!canApprove(member.role) && action !== 'bulk') throw new ForbiddenException('Se requiere propietario o administrador');
+    const deletedAt = action === 'restore' ? { not: null } : null;
+    const requested = await tx.transaction.findMany({
+      where: { orgId, id: { in: ids }, deletedAt },
+      select: { id: true, debtId: true, version: true, linkedTransactionId: true, linkedBy: { select: { id: true } } },
     });
+    if (!requested.length || requested.length !== new Set(ids).size) throw new NotFoundException('Movimiento no encontrado');
+    const debtIds = [...new Set(requested.map((r) => r.debtId).filter((id): id is string => !!id))].sort();
+    for (const debtId of debtIds) await getDebt(tx, orgId, debtId, true);
     const all = new Set(ids);
-    for (const r of rows) {
-      if (!isPair(r.type)) continue;
-      all.add(r.id);
-      if (r.linkedTransactionId) all.add(r.linkedTransactionId);
+    for (const row of requested) {
+      if (row.linkedTransactionId) all.add(row.linkedTransactionId);
+      if (row.linkedBy) all.add(row.linkedBy.id);
     }
-    return all;
+    await tx.$queryRaw`SELECT id FROM transactions WHERE "orgId" = ${orgId} AND id IN (${Prisma.join([...all])}) ORDER BY id FOR UPDATE`;
+    const rows = await tx.transaction.findMany({
+      where: { orgId, id: { in: [...all] }, deletedAt },
+      include: { category: true, account: true, debt: true },
+    });
+    const versions = new Map(rows.map((r) => [r.id, r.version]));
+    if (all.size !== rows.length || requested.some((r) => versions.get(r.id) !== r.version)) {
+      throw new ConflictException('La selección ha cambiado. Actualiza los movimientos');
+    }
+    if (rows.some((r) => r.aiAssisted && r.status !== 'APPROVED')) {
+      throw new ConflictException('Gestiona las solicitudes de IA pendientes o rechazadas desde Aprobaciones');
+    }
+    if (member.role === Role.ACCOUNTANT && rows.some((r) => r.createdBy !== userId || r.status === 'APPROVED')) {
+      throw new ForbiddenException('Solo puedes modificar tus propios movimientos sin aprobar');
+    }
+    await assertOpenPeriod(tx, orgId, rows.map((r) => r.date));
+    return rows;
   }
 
-  /**
-   * Edita un movimiento.
-   *
-   * En un traspaso o cambio se edita el par completo, se haya abierto desde la
-   * pierna que sea: `accountId`/`amount` son siempre los de la que sale y
-   * `toAccountId`/`toAmount` los de la que entra. Antes solo se tocaba la pierna
-   * pulsada y el par quedaba descuadrado (otro importe, otra fecha), y
-   * `toAccountId`/`toAmount` se ignoraban en silencio.
-   */
   async update(orgId: string, id: string, userId: string, dto: UpdateTransactionDto) {
-    const transaction = await this.prisma.transaction.findFirst({
-      where: { id, orgId, deletedAt: null },
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await this.lockForChange(tx, orgId, [id], userId, 'update');
+      const transaction = rows.find((r) => r.id === id)!;
+      await tx.transaction.updateMany({
+        where: { orgId, id: { in: rows.map((r) => r.id) } }, data: { version: { increment: 1 } },
+      });
+      const { before, after } = await this.applyEdits(tx, orgId, transaction, dto);
+      await this.audit.log({
+        action: 'UPDATE', entity: 'Transaction', entityId: after.id,
+        changes: { before, after: snapshot(after, after.linkedTransaction ?? undefined), tagIds: dto.tagIds } as Prisma.InputJsonValue,
+        userId, orgId,
+      }, tx);
+      await enqueueApprovalChange(tx, after);
+      return after;
     });
-
-    if (!transaction) {
-      throw new NotFoundException(`Transaction with id ${id} not found`);
-    }
-
-    const { tagIds } = dto;
-    const { before, after } = await this.prisma.$transaction((tx) => this.applyEdits(tx, orgId, transaction, dto));
-
-    this.audit.log({
-      action: 'UPDATE',
-      entity: 'Transaction',
-      entityId: after.id,
-      changes: { before, after: snapshot(after, after.linkedTransaction ?? undefined), ...(tagIds !== undefined && { tagIds }) } as Prisma.InputJsonValue,
-      userId,
-      orgId,
-    });
-    return after;
   }
 
   /**
@@ -446,6 +417,7 @@ export class TransactionsService {
    * (para el historial) y como queda (siempre la pierna que sale, si es par).
    */
   async applyEdits(tx: Prisma.TransactionClient, orgId: string, transaction: Transaction, dto: UpdateTransactionDto) {
+    assertFinancialDto(UpdateTransactionDto, dto);
     // Ni la fecha vieja ni la nueva pueden caer en un mes cerrado.
     await assertOpenPeriod(tx, orgId, [transaction.date, dto.date ? parseEntryDate(dto.date) : null]);
     const pair = isPair(transaction.type) ? await this.findPair(tx, transaction, { deletedAt: null }) : null;
@@ -477,7 +449,8 @@ export class TransactionsService {
     // Solo las cuentas que cambian tienen que estar activas.
     const changed = [outAccountId, incAccountId].filter((a, i) => a !== [out.accountId, inc.accountId][i]);
     await assertOrgRefs(tx, orgId, { accountIds: changed, categoryId: dto.categoryId, projectId: dto.projectId, tagIds: dto.tagIds });
-    const accounts = await tx.account.findMany({ where: { id: { in: [outAccountId, incAccountId] } } });
+    const accounts = await tx.account.findMany({ where: { orgId, id: { in: [outAccountId, incAccountId] } } });
+    if (accounts.length !== 2) throw new BadRequestException('Cuenta no válida para el par');
     const byId = new Map(accounts.map((a) => [a.id, a]));
     this.assertPairCurrencies(out.type, byId.get(outAccountId)!, byId.get(incAccountId)!);
 
@@ -496,7 +469,10 @@ export class TransactionsService {
     if (dto.toAccountId || dto.toAmount) {
       throw new BadRequestException('toAccountId and toAmount are only for TRANSFER and EXCHANGE');
     }
-    const debtId = dto.debtId !== undefined ? dto.debtId : t.debtId;
+    if (dto.debtId !== undefined && dto.debtId !== t.debtId) {
+      throw new BadRequestException('Registra un nuevo pago para cambiar la deuda vinculada');
+    }
+    const debtId = t.debtId;
     if (t.debtId && dto.type !== undefined && dto.type !== t.type) {
       throw new BadRequestException('The type of a debt movement cannot be changed');
     }
@@ -514,8 +490,9 @@ export class TransactionsService {
       await assertCategoryFits(tx, orgId, dto.categoryId !== undefined ? dto.categoryId : t.categoryId, dto.type ?? t.type);
     }
     // Un movimiento de deuda va siempre en la moneda de la deuda.
-    if (debtId && (accountChanged || dto.debtId !== undefined)) {
-      const debt = await tx.debt.findUniqueOrThrow({ where: { id: debtId } });
+    if (debtId) {
+      const debt = await getDebt(tx, orgId, debtId, true);
+      if (t.status === 'APPROVED') await assertDebtCapacity(tx, debt, dto.amount ?? t.amount, t.type, t.id);
       const account = accounts.get(dto.accountId ?? '') ?? (await tx.account.findUniqueOrThrow({ where: { id: t.accountId } }));
       if (account.currency !== debt.currency) {
         throw new BadRequestException(`This debt is in ${debt.currency}; the account must be in the same currency`);
@@ -533,9 +510,7 @@ export class TransactionsService {
       },
     });
 
-    for (const id of new Set([t.debtId, debtId])) {
-      if (id) await recomputeDebt(tx, id);
-    }
+    if (debtId && t.status === 'APPROVED') await recomputeDebt(tx, debtId);
   }
 
   /** Lo que se escribe igual en una o en las dos piernas. */
@@ -554,211 +529,96 @@ export class TransactionsService {
     return data;
   }
 
-  async remove(orgId: string, id: string, userId: string, reason: string) {
-    const transaction = await this.prisma.transaction.findFirst({
-      where: { id, orgId, deletedAt: null },
-      include: { category: true, account: true },
-    });
-
-    if (!transaction) {
-      throw new NotFoundException(`Transaction with id ${id} not found`);
-    }
-    await assertOpenPeriod(this.prisma, orgId, [transaction.date]);
-
-    const now = new Date();
-
-    // If TRANSFER/EXCHANGE, soft-delete both linked transactions
-    if (isPair(transaction.type)) {
-      const pair = await this.findPair(this.prisma, transaction, { deletedAt: null });
-      if (pair) {
-        const pairedId = pair.out.id === id ? pair.inc.id : pair.out.id;
-        await this.prisma.transaction.updateMany({
-          where: { id: { in: [id, pairedId] } },
-          data: { deletedAt: now, deleteReason: reason },
-        });
-
-        this.audit.log({
-          action: 'DELETE',
-          entity: 'Transaction',
-          entityId: id,
-          metadata: { reason, pairedId },
-          userId,
-          orgId,
-        });
-
-        return transaction;
+  private async changeDeletion(
+    orgId: string, ids: string[], userId: string, reason: string | null, bulk = false,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await this.lockForChange(tx, orgId, ids, userId, reason === null ? 'restore' : 'delete');
+      const debtIds = new Set<string>();
+      for (const row of rows) {
+        if (!row.debt) continue;
+        if (row.type === debtInitialType(row.debt.type)) {
+          throw new ConflictException('Gestiona el movimiento inicial desde la deuda para mantenerla íntegra');
+        }
+        if (reason === null && row.status !== 'REJECTED') {
+          await assertDebtCapacity(tx, row.debt, row.amount, row.type, row.id);
+        }
+        if (row.status === 'APPROVED') debtIds.add(row.debt.id);
       }
-    }
-
-    await this.prisma.transaction.update({
-      where: { id },
-      data: { deletedAt: now, deleteReason: reason },
+      const deletedAt = reason === null ? null : new Date();
+      await tx.transaction.updateMany({
+        where: { orgId, id: { in: rows.map((r) => r.id) } },
+        data: { deletedAt, deleteReason: reason, version: { increment: 1 } },
+      });
+      for (const debtId of debtIds) await recomputeDebt(tx, debtId);
+      const heads = rows.filter((r) => !isPair(r.type) || r.linkedTransactionId);
+      await tx.auditLog.createMany({
+        data: heads.map((r) => ({
+          action: reason === null ? 'RESTORE' : bulk ? 'BULK_DELETE' : 'DELETE',
+          entity: 'Transaction', entityId: r.id, metadata: { reason, pairedId: r.linkedTransactionId }, userId, orgId,
+        })),
+      });
+      const changes = heads.filter((r) => r.aiAssisted).map((r) => ({ orgId, entryId: r.id }));
+      if (changes.length) await tx.telegramOutbox.createMany({ data: changes });
+      return { count: rows.length, row: rows.find((r) => r.id === ids[0])! };
     });
-    if (transaction.debtId) await recomputeDebt(this.prisma, transaction.debtId);
+  }
+
+  async remove(orgId: string, id: string, userId: string, reason: string) {
+    const { row: transaction } = await this.changeDeletion(orgId, [id], userId, reason);
+    if (isPair(transaction.type) || transaction.aiAssisted ||
+        !await canAnnounceDebt(this.prisma, orgId, transaction.debt)) return transaction;
 
     const balance = await computeAccountBalance(this.prisma, transaction.accountId, orgId);
     const fmt = (n: number) => (n / 100).toFixed(2);
     const catLine = transaction.category ? `\n📂 Categoria   : ${transaction.category.name}` : '';
     this.telegram.notify(orgId, `🗑 *Transaccion eliminada*\n━━━━━━━━━━━━━━━━━━\n📋 Descripcion : ${transaction.description}\n💰 Monto          : ${fmt(transaction.amount)} ${transaction.account.currency}${catLine}\n🏦 Cuenta        : ${transaction.account.name}\n💵 Saldo           : ${fmt(balance)} ${transaction.account.currency}\n⚠️ Motivo        : ${reason}\n━━━━━━━━━━━━━━━━━━`);
 
-    this.audit.log({
-      action: 'DELETE',
-      entity: 'Transaction',
-      entityId: id,
-      metadata: { reason },
-      userId,
-      orgId,
-    });
-
     return transaction;
   }
 
   async restore(orgId: string, id: string, userId: string) {
-    const transaction = await this.prisma.transaction.findFirst({
-      where: { id, orgId, deletedAt: { not: null } },
-      include: { account: true },
-    });
-
-    if (!transaction) {
-      throw new NotFoundException(`Transaction with id ${id} not found`);
-    }
-    await assertOpenPeriod(this.prisma, orgId, [transaction.date]);
-
-    // If TRANSFER/EXCHANGE, restore both linked transactions
-    if (isPair(transaction.type)) {
-      const pair = await this.findPair(this.prisma, transaction);
-      if (pair) {
-        const pairedId = pair.out.id === id ? pair.inc.id : pair.out.id;
-        await this.prisma.transaction.updateMany({
-          where: { id: { in: [id, pairedId] } },
-          data: { deletedAt: null, deleteReason: null },
-        });
-
-        this.audit.log({
-          action: 'RESTORE',
-          entity: 'Transaction',
-          entityId: id,
-          metadata: { pairedId },
-          userId,
-          orgId,
-        });
-
-        return transaction;
-      }
-    }
-
-    const result = await this.prisma.transaction.update({
-      where: { id },
-      data: { deletedAt: null, deleteReason: null },
-    });
-    if (transaction.debtId) await recomputeDebt(this.prisma, transaction.debtId);
-
-    this.audit.log({
-      action: 'RESTORE',
-      entity: 'Transaction',
-      entityId: id,
-      userId,
-      orgId,
-    });
-
-    return result;
+    const { row } = await this.changeDeletion(orgId, [id], userId, null);
+    return { ...row, deletedAt: null, deleteReason: null, version: row.version + 1 };
   }
 
-  /**
-   * Cambia categoria y/o cuenta de varios movimientos.
-   *
-   * La categoria tiene que valer para todos (los pares no llevan). La cuenta no se cambia
-   * en pares (seria rehacer el traspaso) y la nueva tiene que ser de la misma
-   * moneda: si no, el importe pasaria a significar otra cosa.
-   */
-  async bulkUpdate(orgId: string, userId: string, role: Role, dto: BulkUpdateDto) {
-    const where = { orgId, deletedAt: null } as const;
-
-    const count = await this.prisma.$transaction(async (tx) => {
+  async bulkUpdate(orgId: string, userId: string, _role: Role, dto: BulkUpdateDto) {
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await this.lockForChange(tx, orgId, dto.ids, userId, 'bulk');
       const accounts = await assertOrgRefs(tx, orgId, {
         accountIds: dto.accountId !== undefined ? [dto.accountId] : [],
         categoryId: dto.categoryId,
       });
-
-      const rows = await tx.transaction.findMany({
-        where: { ...where, id: { in: dto.ids } },
-        select: { id: true, type: true, date: true, debtId: true, status: true, createdBy: true, account: { select: { currency: true } } },
-      });
-      await assertOpenPeriod(tx, orgId, rows.map((r) => r.date));
-      // El contador solo reordena lo suyo que aun no esta aprobado: lo aprobado
-      // ya cuenta y solo lo cambia quien aprueba.
-      if (role === Role.ACCOUNTANT && rows.some((r) => r.createdBy !== userId || r.status === TransactionStatus.APPROVED)) {
-        throw new ForbiddenException('You can only change your own movements that are not approved yet');
-      }
-
       if (dto.categoryId !== undefined) {
         for (const type of new Set(rows.map((r) => r.type))) await assertCategoryFits(tx, orgId, dto.categoryId, type);
       }
       if (dto.accountId !== undefined) {
-        const target = accounts.get(dto.accountId)!;
-        if (rows.some((r) => isPair(r.type))) {
-          throw new BadRequestException('The account of a transfer or exchange cannot be changed in bulk');
-        }
-        if (rows.some((r) => r.account.currency !== target.currency)) {
-          throw new BadRequestException(`Only movements in ${target.currency} can be moved to this account`);
+        const target = accounts.get(dto.accountId);
+        if (!target || rows.some((r) => isPair(r.type) || r.account.currency !== target.currency)) {
+          throw new BadRequestException('El cambio de cuenta en lote requiere movimientos simples de la misma moneda');
         }
       }
-
-      let n = 0;
-      if (dto.accountId !== undefined) {
-        n = (await tx.transaction.updateMany({ where: { ...where, id: { in: dto.ids } }, data: { accountId: dto.accountId } })).count;
-      }
-      if (dto.categoryId !== undefined) {
-        n = (await tx.transaction.updateMany({ where: { ...where, id: { in: dto.ids } }, data: { categoryId: dto.categoryId } })).count;
-      }
-      return n;
-    });
-
-    for (const id of dto.ids) {
-      this.audit.log({
-        action: 'BULK_UPDATE',
-        entity: 'Transaction',
-        entityId: id,
-        changes: { categoryId: dto.categoryId, accountId: dto.accountId },
-        userId,
-        orgId,
+      if (dto.accountId === undefined && dto.categoryId === undefined) return { count: 0 };
+      const result = await tx.transaction.updateMany({
+        where: { orgId, id: { in: rows.map((r) => r.id) } },
+        data: { accountId: dto.accountId, categoryId: dto.categoryId, version: { increment: 1 } },
       });
-    }
-
-    return { count };
+      await tx.auditLog.createMany({
+        data: rows.map((r) => ({
+          action: 'BULK_UPDATE', entity: 'Transaction', entityId: r.id,
+          changes: { categoryId: dto.categoryId, accountId: dto.accountId }, userId, orgId,
+        })),
+      });
+      const changes = rows.filter((r) => r.aiAssisted && (!isPair(r.type) || r.linkedTransactionId))
+        .map((r) => ({ orgId, entryId: r.id }));
+      if (changes.length) await tx.telegramOutbox.createMany({ data: changes });
+      return result;
+    });
   }
 
   async bulkDelete(orgId: string, userId: string, dto: BulkDeleteDto) {
-    const now = new Date();
-    const where = { orgId, deletedAt: null } as const;
-
-    const allIds = await this.withPairedIds(this.prisma, orgId, dto.ids, where);
-    const dates = await this.prisma.transaction.findMany({ where: { ...where, id: { in: [...allIds] } }, select: { date: true } });
-    await assertOpenPeriod(this.prisma, orgId, dates.map((d) => d.date));
-    const debtIds = await this.prisma.transaction.findMany({
-      where: { ...where, id: { in: [...allIds] }, debtId: { not: null } },
-      select: { debtId: true },
-      distinct: ['debtId'],
-    });
-
-    const result = await this.prisma.transaction.updateMany({
-      where: { ...where, id: { in: Array.from(allIds) } },
-      data: { deletedAt: now, deleteReason: dto.reason },
-    });
-    for (const { debtId } of debtIds) await recomputeDebt(this.prisma, debtId!);
-
-    for (const id of allIds) {
-      this.audit.log({
-        action: 'BULK_DELETE',
-        entity: 'Transaction',
-        entityId: id,
-        metadata: { reason: dto.reason },
-        userId,
-        orgId,
-      });
-    }
-
-    return { count: result.count };
+    const { count } = await this.changeDeletion(orgId, dto.ids, userId, dto.reason, true);
+    return { count };
   }
 
   async getSummary(orgId: string, query: TransactionQueryDto, actor: Actor) {

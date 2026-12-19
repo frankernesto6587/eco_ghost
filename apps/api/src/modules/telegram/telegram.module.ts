@@ -1,14 +1,19 @@
-import { Global, Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
-import { PrismaService } from '../../prisma/prisma.service';
+import { Module } from '@nestjs/common';
+import { AssistantModule } from '../assistant/assistant.module';
+import { TransactionsModule } from '../transactions/transactions.module';
 import { TelegramController } from './telegram.controller';
 import { TelegramService } from './telegram.service';
+import { TelegramAccessService } from './telegram-access.service';
+import { TelegramExpensesService } from './telegram-expenses.service';
+import { TelegramTransportModule } from './telegram-transport.module';
+import { TelegramInboxService } from './telegram-inbox.service';
+import { TelegramInboxWorker } from './telegram-inbox.worker';
 
-@Global()
 @Module({
-  imports: [ConfigModule],
+  imports: [TelegramTransportModule, AssistantModule, TransactionsModule],
   controllers: [TelegramController],
-  providers: [PrismaService, TelegramService],
-  exports: [TelegramService],
+  providers: [
+    TelegramService, TelegramAccessService, TelegramExpensesService, TelegramInboxService, TelegramInboxWorker,
+  ],
 })
 export class TelegramModule {}

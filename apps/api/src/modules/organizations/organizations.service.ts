@@ -10,8 +10,11 @@ import slugify from 'slugify';
 import { v4 as uuidv4 } from 'uuid';
 import { CURRENCY_CODES, DEFAULT_CATEGORIES } from '@ecoghost/shared';
 import { PrismaService } from '../../prisma/prisma.service';
-import { TelegramService } from '../telegram/telegram.service';
+import { TelegramNotificationsService } from '../telegram/telegram-notifications.service';
+import { newTelegramToken } from '../telegram/telegram-crypto';
+import { disconnectOrganization } from '../telegram/telegram-routes';
 import { CreateOrgDto, UpdateMemberApprovalDto, UpdateOrgDto, UpdateRoleDto } from './dto';
+import { lockAdministrator, lockMember, lockMembers, revokeMemberAccess } from './member-access';
 
 /**
  * Shape an organization for API responses:
@@ -31,7 +34,7 @@ export function toPublicOrg(org: Organization, role?: Role | null) {
 export class OrganizationsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly telegram: TelegramService,
+    private readonly telegram: TelegramNotificationsService,
   ) {}
 
   /**
@@ -160,34 +163,19 @@ export class OrganizationsService {
    * User is added as VIEWER.
    */
   async join(token: string, userId: string) {
-    const org = await this.prisma.organization.findUnique({
-      where: { inviteToken: token },
-    });
-
-    if (!org) {
-      throw new NotFoundException('Token de invitacion invalido');
-    }
-
-    // Check if user is already a member
-    const existingMember = await this.prisma.orgMember.findUnique({
-      where: { userId_orgId: { userId, orgId: org.id } },
-    });
-
-    if (existingMember) {
-      throw new ConflictException('Ya eres miembro de esta organizacion');
-    }
-
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { name: true, email: true },
-    });
-
-    await this.prisma.orgMember.create({
-      data: {
-        userId,
-        orgId: org.id,
-        role: Role.VIEWER,
-      },
+    const { org, user } = await this.prisma.$transaction(async (tx) => {
+      // Una invitación rotada durante un alta no puede servir para volver tras una expulsión.
+      const [org] = await tx.$queryRaw<Pick<Organization, 'id' | 'name' | 'slug' | 'plan' | 'baseCurrency'>[]>`
+        SELECT id, name, slug, plan, "baseCurrency" FROM organizations
+        WHERE "inviteToken" = ${token} FOR SHARE`;
+      if (!org) throw new NotFoundException('Token de invitacion invalido');
+      const existing = await tx.orgMember.findUnique({ where: { userId_orgId: { userId, orgId: org.id } } });
+      if (existing) throw new ConflictException('Ya eres miembro de esta organizacion');
+      const { user } = await tx.orgMember.create({
+        data: { userId, orgId: org.id, role: Role.VIEWER },
+        select: { user: { select: { name: true, email: true } } },
+      });
+      return { org, user };
     });
 
     this.telegram.notify(org.id, `👋 *Nuevo miembro*\n${user?.name ?? user?.email ?? 'Usuario'} se unio a la organizacion`);
@@ -199,26 +187,20 @@ export class OrganizationsService {
    * Regenerate the invite token for an organization.
    * Optionally expel specified members.
    */
-  async regenerateToken(orgId: string, expelMemberIds?: string[]) {
+  async regenerateToken(orgId: string, actorId: string, expelMemberIds?: string[]) {
     const newToken = uuidv4();
 
     await this.prisma.$transaction(async (tx) => {
-      // Expel selected members (skip OWNER just in case)
-      if (expelMemberIds && expelMemberIds.length > 0) {
-        await tx.orgMember.deleteMany({
-          where: {
-            id: { in: expelMemberIds },
-            orgId,
-            role: { not: Role.OWNER },
-          },
-        });
-      }
-
-      // Set new token
+      await lockAdministrator(tx, orgId, actorId, true);
       await tx.organization.update({
         where: { id: orgId },
         data: { inviteToken: newToken },
       });
+      const members = (await lockMembers(tx, orgId, expelMemberIds ?? [])).filter((m) => m.role !== Role.OWNER);
+      if (members.length) {
+        await revokeMemberAccess(tx, orgId, actorId, members);
+        await tx.orgMember.deleteMany({ where: { orgId, id: { in: members.map((m) => m.id) }, role: { not: Role.OWNER } } });
+      }
     });
 
     return { inviteToken: newToken };
@@ -252,39 +234,28 @@ export class OrganizationsService {
   async updateMemberRole(
     orgId: string,
     memberId: string,
+    actorId: string,
     dto: UpdateRoleDto,
   ) {
-    const member = await this.prisma.orgMember.findFirst({
-      where: { id: memberId, orgId },
-    });
-
-    if (!member) {
-      throw new NotFoundException(
-        `Member with ID "${memberId}" not found in this organization`,
-      );
-    }
-
-    if (member.role === Role.OWNER) {
-      throw new ForbiddenException('Cannot change the role of the owner');
-    }
-
     if (dto.role === Role.OWNER) {
       throw new ForbiddenException('Cannot assign the OWNER role');
     }
-
-    const updated = await this.prisma.orgMember.update({
-      where: { id: memberId },
-      data: { role: dto.role },
-      include: {
-        user: {
-          select: {
-            id: true,
-            email: true,
-            name: true,
-            avatarUrl: true,
-          },
-        },
-      },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await lockAdministrator(tx, orgId, actorId);
+      const member = await lockMember(tx, orgId, memberId);
+      if (member.role !== dto.role && dto.role === Role.VIEWER) {
+        await revokeMemberAccess(tx, orgId, actorId, [member]);
+      } else if (member.role === Role.ADMIN && dto.role === Role.ACCOUNTANT) {
+        await tx.assistantBatch.updateMany({
+          where: { orgId, userId: member.userId, state: 'REVIEW' },
+          data: { state: 'REVIEW_CLOSED', screen: {}, version: { increment: 1 } },
+        });
+      }
+      return tx.orgMember.update({
+        where: { id: memberId },
+        data: { role: dto.role },
+        include: { user: { select: { id: true, email: true, name: true, avatarUrl: true } } },
+      });
     });
 
     this.telegram.notify(orgId, `🔄 *Rol actualizado*\n${updated.user.name ?? updated.user.email}: ${dto.role}`);
@@ -338,28 +309,15 @@ export class OrganizationsService {
   /**
    * Remove a member from an organization. Cannot remove the OWNER.
    */
-  async removeMember(orgId: string, memberId: string) {
-    const member = await this.prisma.orgMember.findFirst({
-      where: { id: memberId, orgId },
-    });
-
-    if (!member) {
-      throw new NotFoundException(
-        `Member with ID "${memberId}" not found in this organization`,
-      );
-    }
-
-    if (member.role === Role.OWNER) {
-      throw new ForbiddenException('Cannot remove the owner of the organization');
-    }
-
-    const deleted = await this.prisma.orgMember.delete({
-      where: { id: memberId },
-      include: {
-        user: {
-          select: { name: true, email: true },
-        },
-      },
+  async removeMember(orgId: string, memberId: string, actorId: string) {
+    const deleted = await this.prisma.$transaction(async (tx) => {
+      await lockAdministrator(tx, orgId, actorId);
+      const member = await lockMember(tx, orgId, memberId);
+      await revokeMemberAccess(tx, orgId, actorId, [member]);
+      return tx.orgMember.delete({
+        where: { id: memberId },
+        include: { user: { select: { name: true, email: true } } },
+      });
     });
 
     this.telegram.notify(orgId, `❌ *Miembro eliminado*\n${deleted.user.name ?? deleted.user.email}`);
@@ -367,15 +325,22 @@ export class OrganizationsService {
     return deleted;
   }
 
-  /**
-   * Disconnect Telegram from an organization.
-   */
-  async disconnectTelegram(orgId: string) {
-    await this.prisma.organization.update({
-      where: { id: orgId },
-      data: { telegramChatId: null },
+  async generateTelegramPairing(orgId: string, userId: string) {
+    const { code, digest, expiresAt } = newTelegramToken();
+    await this.prisma.$transaction(async (db) => {
+      const [owner] = await db.$queryRaw<{id: string}[]>`
+        SELECT u.id FROM users u JOIN org_members m ON u.id = m."userId"
+        WHERE m."orgId" = ${orgId} AND m."userId" = ${userId}
+          AND m.role = 'OWNER' AND u."telegramId" IS NOT NULL FOR UPDATE OF u, m`;
+      if (!owner) throw new ForbiddenException('Vincula primero tu Telegram desde Ajustes');
+      await db.telegramPairingToken.deleteMany({ where: { orgId, userId } });
+      await db.telegramPairingToken.create({ data: { orgId, userId, digest, expiresAt } });
     });
+    return { code, expiresAt };
+  }
 
+  async disconnectTelegram(orgId: string) {
+    await this.prisma.$transaction((db) => disconnectOrganization(db, orgId));
     return { ok: true };
   }
 

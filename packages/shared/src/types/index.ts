@@ -166,6 +166,8 @@ export interface TransactionLeg {
 
 /** Datos comunes a los movimientos del panel y del historial. */
 export interface DashboardTransaction extends TransactionLeg {
+  aiAssisted?: boolean;
+  correctionRequested?: boolean;
   date: string;
   description: string;
   type: `${TransactionType}`;
@@ -252,9 +254,24 @@ export interface ApprovalLeg {
   amount: number;
 }
 
-/** Una entrada de la bandeja (un par o una deuda cuentan como una) — GET /approvals */
-export interface ApprovalItem {
+/** La versión consultada acompaña a cada decisión, también dentro de un lote. */
+export interface ApprovalRef {
   id: string;
+  version: number;
+}
+
+export interface BatchApprovalResult {
+  results: { id: string; ok: boolean; error?: string }[];
+}
+
+/** Una entrada de la bandeja (un par o una deuda cuentan como una) — GET /approvals */
+export interface ApprovalItem extends ApprovalRef {
+  aiAssisted: boolean;
+  correctionRequested: boolean;
+  /** Permiso calculado para el actor actual. El servidor lo comprueba otra vez al decidir. */
+  canApprove: boolean;
+  /** Día contable en APP_TZ. */
+  calendarDate?: string;
   kind: ApprovalKind;
   status: `${TransactionStatus}`;
   date: string;

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { App } from 'antd';
+import { isCancel } from 'axios';
 import { useAuthStore } from '@/store/auth.store';
 import { authService } from '@/services/auth.service';
 import { LoadingScreen } from '@/components/feedback';
@@ -21,21 +22,25 @@ export default function AuthCallbackPage() {
       return;
     }
 
-    // Temporarily store tokens so the API client can use them
+    let active = true;
     useAuthStore.getState().setTokens({ accessToken, refreshToken });
 
     // Fetch the user profile and organizations
     authService
       .getProfile()
       .then(({ user, organizations }) => {
-        setAuth(user, { accessToken, refreshToken }, organizations);
+        const current = useAuthStore.getState().tokens;
+        if (!active || !current) return;
+        setAuth(user, current, organizations);
         navigate('/dashboard', { replace: true });
       })
-      .catch(() => {
+      .catch((error) => {
+        if (!active || isCancel(error)) return;
         useAuthStore.getState().logout();
         message.error('Error al obtener el perfil');
         navigate('/login', { replace: true });
       });
+    return () => { active = false; };
   }, [searchParams, navigate, setAuth, message]);
 
   return <LoadingScreen />;

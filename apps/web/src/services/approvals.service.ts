@@ -1,4 +1,5 @@
-import type { ApprovalCounts, ApprovalItem } from '@ecoghost/shared';
+import type { ApprovalCounts, ApprovalItem, ApprovalRef, BatchApprovalResult } from '@ecoghost/shared';
+import { approvalRefs } from '@/lib/approvals';
 import { api } from './api';
 
 /** Correcciones: mismo formato que editar un movimiento. Importes en centavos. */
@@ -15,6 +16,8 @@ export interface ApprovalEdits {
 
 export interface AppNotification {
   id: string;
+  orgId: string;
+  userId: string;
   title: string;
   message: string;
   type: string;
@@ -24,43 +27,55 @@ export interface AppNotification {
 }
 
 export const approvalsService = {
-  async list(scope: 'review' | 'mine', status?: string[]): Promise<{ data: ApprovalItem[]; counts: ApprovalCounts }> {
-    const { data } = await api.get('/approvals', { params: { scope, ...(status?.length && { status: status.join(',') }) } });
+  async list(scope: 'review' | 'mine', status?: string[], cursor?: string, signal?: AbortSignal): Promise<{
+    data: ApprovalItem[]; counts: ApprovalCounts; nextCursor: string | null;
+  }> {
+    const { data } = await api.get('/approvals', { signal, params: { scope, cursor, ...(status?.length && { status: status.join(',') }) } });
     return data;
   },
 
-  async counts(): Promise<ApprovalCounts> {
-    const { data } = await api.get('/approvals/counts');
+  async counts(signal?: AbortSignal): Promise<ApprovalCounts> {
+    const { data } = await api.get('/approvals/counts', { signal });
     return data;
   },
 
-  async approve(id: string, edits?: ApprovalEdits): Promise<ApprovalItem> {
-    const { data } = await api.post(`/approvals/${id}/approve`, edits ? { edits } : {});
+  async approve({ id, version }: ApprovalRef, edits?: ApprovalEdits): Promise<ApprovalItem> {
+    const { data } = await api.post(`/approvals/${id}/approve`, { version, edits });
     return data;
   },
 
-  async reject(id: string, reason: string): Promise<ApprovalItem> {
-    const { data } = await api.post(`/approvals/${id}/reject`, { reason });
+  async approveBatch(items: ApprovalRef[]): Promise<BatchApprovalResult> {
+    const { data } = await api.post('/approvals/batch-approve', { confirmed: true, items: approvalRefs(items) });
+    return data;
+  },
+
+  async reject({ id, version }: ApprovalRef, reason: string, requestCorrection: boolean): Promise<ApprovalItem> {
+    const action = requestCorrection ? 'request-correction' : 'reject';
+    const { data } = await api.post(`/approvals/${id}/${action}`, { version, reason });
     return data;
   },
 
   /** El autor corrige lo suyo pendiente o rechazado (un rechazado se reenvia). */
-  async edit(id: string, edits: ApprovalEdits): Promise<ApprovalItem> {
-    const { data } = await api.patch(`/approvals/${id}`, edits);
+  async edit({ id, version }: ApprovalRef, edits: ApprovalEdits): Promise<ApprovalItem> {
+    const { data } = await api.patch(`/approvals/${id}`, { ...edits, version });
     return data;
   },
 
-  async resubmit(id: string): Promise<ApprovalItem> {
-    const { data } = await api.post(`/approvals/${id}/resubmit`);
+  async resubmit({ id, version }: ApprovalRef): Promise<ApprovalItem> {
+    const { data } = await api.post(`/approvals/${id}/resubmit`, { version });
     return data;
   },
 
-  async withdraw(id: string): Promise<void> {
-    await api.post(`/approvals/${id}/withdraw`);
+  async withdraw({ id, version }: ApprovalRef): Promise<void> {
+    await api.post(`/approvals/${id}/withdraw`, { version });
   },
 
-  async notifications(): Promise<AppNotification[]> {
-    const { data } = await api.get('/notifications');
+  async notifications(orgId: string, userId: string, signal?: AbortSignal): Promise<AppNotification[]> {
+    const { data } = await api.get<AppNotification[]>('/notifications', { signal });
+    // Un reintento tras renovar la sesión puede llevar la cabecera de otra organización.
+    if (data.some((row) => row.orgId !== orgId || row.userId !== userId)) {
+      throw new Error('El destinatario de los avisos ha cambiado.');
+    }
     return data;
   },
 

@@ -6,7 +6,7 @@ import { DebtsController } from '../debts/debts.controller';
 const rolesOf = (ctrl: any, method: string) => Reflect.getMetadata(ROLES_KEY, ctrl.prototype[method]);
 
 describe('ApprovalsController permissions', () => {
-  it.each(['approve', 'reject'])('%s is for OWNER and ADMIN only', (method) => {
+  it.each(['approve', 'reject', 'requestCorrection', 'batchApprove'])('%s is for OWNER and ADMIN only', (method) => {
     expect(rolesOf(ApprovalsController, method)).toEqual([Role.OWNER, Role.ADMIN]);
   });
 

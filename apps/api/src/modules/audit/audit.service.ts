@@ -16,8 +16,8 @@ export interface AuditLogParams {
 export class AuditService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async log(params: AuditLogParams) {
-    return this.prisma.auditLog.create({
+  async log(params: AuditLogParams, db: Prisma.TransactionClient = this.prisma) {
+    return db.auditLog.create({
       data: {
         action: params.action,
         entity: params.entity,

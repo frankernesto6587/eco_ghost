@@ -6,6 +6,7 @@ import {
   IsOptional,
   IsString,
   Min,
+  Max,
   MinLength,
 } from 'class-validator';
 import { DebtType } from '@prisma/client';
@@ -24,6 +25,7 @@ export class CreateDebtDto {
   @ApiProperty({ example: 100000, description: 'Total amount in centavos' })
   @IsInt()
   @Min(1)
+  @Max(2147483647)
   totalAmount: number;
 
   @ApiProperty({ enum: DebtType, example: DebtType.RECEIVABLE })
@@ -32,12 +34,12 @@ export class CreateDebtDto {
 
   @ApiPropertyOptional({ example: '2026-06-30' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   dueDate?: string;
 
   @ApiPropertyOptional({ example: '2026-10-20', description: 'Date of the initial movement (default: now)' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   date?: string;
 
   @ApiProperty({ example: 'clxyz456', description: 'Account for initial transaction' })

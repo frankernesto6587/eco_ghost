@@ -3,9 +3,8 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CurrentUser, OrgId, OrgRole, Roles } from '../../common/decorators';
 import { RolesGuard } from '../../common/guards';
-import { UpdateTransactionDto } from '../transactions/dto';
 import { ApprovalsService } from './approvals.service';
-import { ApprovalQueryDto, ApproveDto, RejectDto } from './dto';
+import { ApprovalQueryDto, ApprovalVersionDto, ApproveDto, BatchApproveDto, EditApprovalDto, RejectDto } from './dto';
 
 @ApiTags('approvals')
 @ApiBearerAuth()
@@ -26,38 +25,53 @@ export class ApprovalsController {
     return this.approvals.counts(orgId, { userId, role });
   }
 
+  @Post('batch-approve')
+  @Roles(Role.OWNER, Role.ADMIN)
+  @ApiOperation({ summary: 'Aprobar una selección confirmada, con resultado por solicitud' })
+  batchApprove(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role, @Body() dto: BatchApproveDto) {
+    return this.approvals.batchApprove(orgId, { userId, role }, dto);
+  }
+
   @Post(':id/approve')
   @Roles(Role.OWNER, Role.ADMIN)
   @ApiOperation({ summary: 'Aprobar, con correcciones opcionales' })
   approve(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role, @Param('id') id: string, @Body() dto: ApproveDto) {
-    return this.approvals.approve(orgId, { userId, role }, id, dto.edits);
+    return this.approvals.approve(orgId, { userId, role }, id, dto.edits, dto.version);
   }
 
   @Post(':id/reject')
   @Roles(Role.OWNER, Role.ADMIN)
   @ApiOperation({ summary: 'Rechazar con motivo' })
   reject(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role, @Param('id') id: string, @Body() dto: RejectDto) {
-    return this.approvals.reject(orgId, { userId, role }, id, dto.reason);
+    return this.approvals.reject(orgId, { userId, role }, id, dto.reason, dto.version);
+  }
+
+  @Post(':id/request-correction')
+  @Roles(Role.OWNER, Role.ADMIN)
+  @ApiOperation({ summary: 'Devolver la solicitud al autor para que la corrija' })
+  requestCorrection(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role, @Param('id') id: string, @Body() dto: RejectDto) {
+    return this.approvals.reject(orgId, { userId, role }, id, dto.reason, dto.version, true);
   }
 
   @Patch(':id')
   @Roles(Role.OWNER, Role.ADMIN, Role.ACCOUNTANT)
   @ApiOperation({ summary: 'El autor corrige lo suyo pendiente o rechazado (un rechazado se reenvia)' })
-  edit(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role, @Param('id') id: string, @Body() dto: UpdateTransactionDto) {
-    return this.approvals.edit(orgId, { userId, role }, id, dto);
+  edit(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role, @Param('id') id: string, @Body() dto: EditApprovalDto) {
+    const { version, ...edits } = dto;
+    return this.approvals.edit(orgId, { userId, role }, id, edits, version);
   }
 
   @Post(':id/resubmit')
   @Roles(Role.OWNER, Role.ADMIN, Role.ACCOUNTANT)
   @ApiOperation({ summary: 'Reenviar un rechazado sin cambios' })
-  resubmit(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role, @Param('id') id: string) {
-    return this.approvals.resubmit(orgId, { userId, role }, id);
+  resubmit(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role, @Param('id') id: string, @Body() dto: ApprovalVersionDto) {
+    return this.approvals.resubmit(orgId, { userId, role }, id, dto?.version);
   }
 
   @Post(':id/withdraw')
   @Roles(Role.OWNER, Role.ADMIN, Role.ACCOUNTANT)
   @ApiOperation({ summary: 'Retirar lo mio pendiente o rechazado' })
-  withdraw(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role, @Param('id') id: string) {
-    return this.approvals.withdraw(orgId, { userId, role }, id);
+  withdraw(@OrgId() orgId: string, @CurrentUser('id') userId: string, @OrgRole() role: Role, @Param('id') id: string, @Body() dto: ApprovalVersionDto) {
+    return this.approvals.withdraw(orgId, { userId, role }, id, dto?.version);
   }
 }

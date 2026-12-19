@@ -34,7 +34,7 @@ if (cmd === 'info') {
     process.exit(1);
   }
   const url = `${new URL(baseUrl).origin}/api/v1/telegram/webhook`;
-  const res = await api('setWebhook', { url, secret_token: secret });
+  const res = await api('setWebhook', { url, secret_token: secret, allowed_updates: ['message', 'callback_query', 'my_chat_member'] });
   console.log(JSON.stringify({ ok: res.ok, url, description: res.description }, null, 2));
   process.exit(res.ok ? 0 : 1);
 } else {

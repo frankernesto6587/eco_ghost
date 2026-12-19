@@ -1,0 +1,510 @@
+// Uso opcional desde apps/web después de compilar. Requiere Playwright y Chromium.
+// Todas las respuestas de red se simulan con datos sintéticos.
+const { chromium } = require('playwright');
+const { mkdtempSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const assert = require('node:assert/strict');
+const { resolve } = require('node:path');
+const dist = resolve(__dirname, '../dist');
+const output = mkdtempSync(resolve(tmpdir(), 'eco-web-'));
+console.log('Capturas en', output);
+const user = { id: 'me', name: 'Isabel', email: 'test@example.test' };
+const org = { id: 'org-test', name: 'Caja de prueba', role: 'OWNER', baseCurrency: 'MN' };
+const account = { id: 'acc', name: 'Efectivo MN', currency: 'MN', type: 'CASH', isActive: true };
+const base = {
+  id: 'a',
+  version: 3,
+  kind: 'EXPENSE',
+  status: 'PENDING',
+  canApprove: true,
+  aiAssisted: true,
+  correctionRequested: false,
+  description: 'Gym',
+  calendarDate: '2026-10-20',
+  date: '2026-10-21T02:00:00.000Z',
+  notes: 'Pago del mes',
+  source: 'telegram',
+  author: { id: 'them', name: 'Luis' },
+  submittedAt: '2026-10-20T10:00:00.000Z',
+  from: { accountId: 'acc', accountName: 'Efectivo MN', currency: 'MN', amount: 300000 },
+  category: { id: 'gym', name: 'Gimnasio' },
+};
+const data = [
+  base,
+  {
+    ...base,
+    id: 'b',
+    version: 7,
+    description: 'Agua',
+    category: { id: 'services', name: 'Servicios' },
+    from: { ...base.from, amount: 70000 },
+  },
+  {
+    ...base,
+    id: 'own',
+    version: 1,
+    description: 'Préstamo',
+    canApprove: false,
+    author: user,
+    kind: 'DEBT_CREATE',
+    debt: { id: 'debt', personName: 'Laura', type: 'RECEIVABLE' },
+    category: null,
+  },
+];
+const counts = { toReview: 3, mine: { pending: 1, rejected: 1 } };
+const errors = [];
+(async () => {
+  const browser = await chromium.launch({
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    args: ['--disable-dev-shm-usage'],
+  });
+  try {
+    for (const width of [390, 1366, 320, 768]) {
+      const page = await browser.newPage({
+        viewport: { width, height: 850 },
+        timezoneId: 'Asia/Tokyo',
+        serviceWorkers: 'block',
+      });
+      page.setDefaultTimeout(10000);
+      const posts = [];
+      const keyState = { ready: true, configured: false, active: false, version: null, updatedAt: null };
+      const synthetic = 'sk-proj-' + 'ficticia'.repeat(5);
+      let keyWrites = 0;
+      let denied = false;
+      const settings = {
+        admin: true,
+        ready: true,
+        consentVersion: 'v1',
+        models: [
+          { id: 'voice', stage: 'speech', model: 'Voz', host: 'voz.example.test' },
+          { id: 'interpret', stage: 'interpret', model: 'Texto', host: 'texto.example.test' },
+        ],
+        routes: [{ id: 'tema', chatId: '-1000123456789', threadId: 25, dedicated: false }],
+        members: [{ id: 'me', name: 'Isabel' }],
+        config: {
+          enabled: true,
+          providers: { speech: 'voice', interpret: 'interpret', speechFallback: '', interpretFallback: '' },
+          monthlyLimitMicros: 2000000,
+          dailyLimit: 50,
+          expiryHours: 24,
+          retentionHours: 0,
+          allowedUsers: [],
+        },
+        personal: { consent: false, compact: false, aliases: {}, direct: false, directRouteId: null },
+        usage: {
+          monthMicros: 13250,
+          today: 5,
+          recent: [
+            {
+              stage: 'speech',
+              model: 'Voz',
+              costMicros: 7500,
+              elapsedMs: 741,
+              error: null,
+              createdAt: '2026-10-20T10:00:00.000Z',
+            },
+          ],
+        },
+      };
+      page.on('pageerror', (e) => {
+        errors.push(String(e));
+        console.log(e);
+      });
+      await page.addInitScript(() =>
+        localStorage.setItem('ecoghost_tokens', JSON.stringify({ accessToken: 'fixture-only' })),
+      );
+      if (width === 320 || width === 768)
+        await page.addInitScript(() => localStorage.setItem('ecoghost_theme', 'light'));
+      await page.route('**/*', async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const endpoint = url.pathname.split('/api/v1/')[1];
+        if (!endpoint) {
+          if (url.host !== 'local.test') return route.abort();
+          const target = resolve(
+            dist,
+            url.pathname.startsWith('/assets/') || url.pathname.startsWith('/fonts/')
+              ? url.pathname.slice(1)
+              : 'index.html',
+          );
+          if (!target.startsWith(dist + require('node:path').sep)) return route.abort();
+          return route.fulfill({ path: target });
+        }
+        if (denied && ['assistant/alerts', 'assistant/improvements', 'approvals', 'notifications'].includes(endpoint))
+          return route.fulfill({ status: 403, json: { message: 'Retirado' } });
+        if (request.method() === 'GET') {
+          const json =
+            {
+              'auth/me': { user, organizations: [org] },
+              'users/profile': user,
+              'users/telegram-link': { linked: true },
+              'assistant/settings': settings,
+              'assistant/openai': keyState,
+              'assistant/alerts': {
+                zone: 'America/Havana',
+                alerts: [
+                  {
+                    id: 'a1',
+                    routeId: 'tema',
+                    title: 'Resumen semanal',
+                    text: 'Cada domingo envíame un resumen de mis gastos',
+                    enabled: true,
+                    next: '20 dic 2026 08:00',
+                    version: 1,
+                  },
+                ],
+              },
+              'assistant/improvements': {
+                proposals: [
+                  {
+                    id: 'idea',
+                    title: 'Consultas sin resolver',
+                    count: 3,
+                    status: 'OPEN',
+                    risk: 'Permisos y contexto',
+                    effort: 'Medio',
+                    task: 'Revisar los filtros no reconocidos',
+                    prompt: 'Probar en local',
+                    skillDraft: '---\nname: prueba\n---',
+                  },
+                ],
+                metrics: [],
+              },
+              approvals:
+                url.searchParams.get('cursor') === 'own'
+                  ? { data: [{ ...base, id: 'last', description: 'Última página' }], nextCursor: null, counts }
+                  : {
+                      nextCursor: url.searchParams.get('scope') === 'mine' ? null : 'own',
+                      data:
+                        url.searchParams.get('scope') === 'mine'
+                          ? [
+                              {
+                                ...base,
+                                author: user,
+                                status: 'REJECTED',
+                                canApprove: false,
+                                correctionRequested: true,
+                                rejectionReason: 'Cambiar la fecha',
+                              },
+                            ]
+                          : data,
+                      counts,
+                    },
+              'approvals/counts': counts,
+              notifications: [
+                {
+                  orgId: org.id,
+                  userId: user.id,
+                  id: 'msg',
+                  title: 'Informe privado',
+                  message: 'Referencia' + 'X'.repeat(240),
+                  createdAt: '2026-10-30T00:00:00.000Z',
+                  isRead: false,
+                },
+              ],
+              accounts: [account],
+              categories: [{ id: 'gym', name: 'Gimnasio', kind: 'EXPENSE', children: [] }],
+              debts: [
+                {
+                  id: 'p',
+                  approvalStatus: 'PENDING',
+                  status: 'PENDING',
+                  personName: 'Debe ocultarse',
+                  type: 'RECEIVABLE',
+                  currency: 'MN',
+                  totalAmount: 70000,
+                  paidAmount: 0,
+                },
+                {
+                  id: 'ok',
+                  approvalStatus: 'APPROVED',
+                  status: 'PENDING',
+                  personName: 'Visible',
+                  type: 'RECEIVABLE',
+                  currency: 'MN',
+                  totalAmount: 300000,
+                  paidAmount: 0,
+                  createdAt: base.date,
+                  updatedAt: base.date,
+                },
+              ],
+            }[endpoint] ?? {};
+          return route.fulfill({ json });
+        }
+        const body = request.postDataJSON();
+        if (endpoint === 'assistant/openai') {
+          assert.equal(request.method(), 'PATCH');
+          assert.equal(request.headers()['x-organization-id'], org.id);
+          assert.deepEqual(Object.keys(body).sort(), ['key', 'version']);
+          assert.equal(body.version, keyState.version);
+          assert.ok(body.key === [synthetic, synthetic + '2', null][keyWrites]);
+          keyWrites++;
+          Object.assign(keyState, {
+            configured: body.key !== null,
+            version: body.key === null ? null : '3cc00000-0000-4000-8000-00000000000' + keyWrites,
+            updatedAt: body.key === null ? null : new Date().toISOString(),
+          });
+          return route.fulfill({ json: keyState });
+        }
+        posts.push({ endpoint, body });
+        if (endpoint === 'assistant/preferences') {
+          Object.assign(settings.personal, { consent: body.consent, compact: body.compact, aliases: body.aliases });
+          return route.fulfill({ json: { saved: true } });
+        }
+        if (endpoint === 'assistant/settings') {
+          settings.config = body;
+          return route.fulfill({ json: { saved: true } });
+        }
+        if (endpoint === 'assistant/direct' && request.method() === 'PATCH') {
+          settings.personal.direct = body.enabled;
+          settings.personal.directRouteId = body.enabled ? 'directo' : null;
+          return route.fulfill({ json: { enabled: body.enabled } });
+        }
+        if (endpoint === 'assistant/routes/tema' && request.method() === 'PATCH') {
+          settings.routes[0].dedicated = body.dedicated;
+          settings.personal.consent = false;
+          settings.consentVersion = 'v2';
+          return route.fulfill({ json: { dedicated: body.dedicated } });
+        }
+        if (endpoint === 'assistant/routes/tema') {
+          settings.routes = [];
+          settings.personal.consent = false;
+          settings.consentVersion = 'v3';
+          return route.fulfill({ json: { revoked: true } });
+        }
+        if (endpoint === 'approvals/batch-approve')
+          return route.fulfill({
+            json: {
+              results: [
+                { id: 'a', ok: true },
+                { id: 'b', ok: false, error: 'Versión antigua' },
+              ],
+            },
+          });
+        if (endpoint === 'approvals/a/approve') return route.fulfill({ status: 409, json: { message: 'Obsoleta' } });
+        return route.fulfill({ json: base });
+      });
+      await page.goto('https://local.test/approvals');
+      await page.getByText('Gym', { exact: true }).waitFor();
+      assert.equal(await page.getByText('20/10/2026', { exact: true }).count(), 3);
+      assert.equal(await page.getByRole('checkbox').count(), 2);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.screenshot({ path: resolve(output, 'eco-approval-' + width + '.png') });
+      await page.getByRole('button', { name: 'Ver más solicitudes' }).click();
+      await page.getByText('Última página', { exact: true }).waitFor();
+      await page.getByRole('checkbox', { name: 'Seleccionar Gym' }).check();
+      await page.getByRole('checkbox', { name: 'Seleccionar Agua' }).check();
+      await page.getByRole('button', { name: 'Revisar selección' }).click();
+      assert.equal(posts.length, 0);
+      await page.getByRole('dialog').waitFor();
+      await page.getByRole('button', { name: 'Aprobar 2' }).waitFor();
+      await page.screenshot({ path: resolve(output, 'eco-approval-confirm-' + width + '.png') });
+      await page.getByRole('button', { name: 'Aprobar 2' }).click();
+      await page.getByText('Agua · Versión antigua').waitFor();
+      assert.deepEqual(posts[0], {
+        endpoint: 'approvals/batch-approve',
+        body: {
+          confirmed: true,
+          items: [
+            { id: 'a', version: 3 },
+            { id: 'b', version: 7 },
+          ],
+        },
+      });
+      await page.getByRole('button', { name: 'Aprobar', exact: true }).first().click();
+      await page
+        .getByText(/La solicitud cambió/)
+        .first()
+        .waitFor();
+      await page.getByRole('button', { name: 'Pedir corrección' }).first().click();
+      await page.getByPlaceholder(/Motivo/).fill('Cambiar la fecha');
+      await page.getByRole('dialog').getByRole('button', { name: 'Pedir corrección' }).click();
+      await page.getByText('Corrección solicitada').first().waitFor();
+      assert.deepEqual(posts[2], {
+        endpoint: 'approvals/a/request-correction',
+        body: { version: 3, reason: 'Cambiar la fecha' },
+      });
+      await page
+        .getByText(/Mis envíos/)
+        .first()
+        .click();
+      await page.getByRole('button', { name: 'Corregir y reenviar' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('button', { name: 'Guardar' }).click();
+      await page
+        .getByText(/No hay cambios/)
+        .first()
+        .waitFor();
+      assert.equal(posts.length, 3);
+      await dialog.getByLabel('Descripción').fill('Gimnasio');
+      await dialog.getByRole('button', { name: 'Guardar' }).click();
+      await page.getByText('Enviado otra vez a revisión').waitFor();
+      assert.deepEqual(posts[3], { endpoint: 'approvals/a', body: { version: 3, description: 'Gimnasio' } });
+      await page.goto('https://local.test/debts');
+      await page.getByText('Visible', { exact: true }).waitFor();
+      assert.equal(await page.getByText('Debe ocultarse').count(), 0);
+      await page.getByText('1 por aprobar').waitFor();
+      await page.goto('https://local.test/settings');
+      const panel = page.getByRole('region', { name: 'Asistente de Telegram' });
+      await panel.getByText('Falta tu consentimiento').waitFor();
+      await panel.getByRole('checkbox', { name: /Autorizo que el asistente/ }).check();
+      await panel.getByRole('button', { name: 'Añadir alias' }).click();
+      await panel.getByLabel('Alias 1', { exact: true }).fill('gym');
+      await panel.getByLabel('Nombre en Eco 1', { exact: true }).fill('Gimnasio');
+      assert.equal(await panel.getByText(/Completa el alias/).count(), 0);
+      const screenshotStyle =
+        '[class*="mobileHead"], [class*="tabBar"], .ant-message { visibility: hidden !important; }';
+      await panel.screenshot({ path: resolve(output, 'eco-settings-' + width + '.png'), style: screenshotStyle });
+      await panel.getByRole('button', { name: 'Guardar preferencias' }).click();
+      await panel.getByText('Activo para ti').waitFor();
+      assert.deepEqual(posts[4].body, {
+        consent: true,
+        compact: false,
+        aliases: { gym: 'Gimnasio' },
+        consentVersion: 'v1',
+      });
+      await panel.getByText('Calidad y mejoras').click();
+      await panel.getByText('Preparar para Codex').click();
+      await panel.getByText(/Alertas e informes privados/).click();
+      await panel
+        .getByText(/Cada domingo envíame un resumen de mis gastos/)
+        .first()
+        .waitFor();
+      await panel.screenshot({
+        path: resolve(output, 'eco-settings-plus-' + width + '.png'),
+        style: screenshotStyle,
+      });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await panel.getByRole('button', { name: 'Editar', exact: true }).first().click();
+      assert.equal(
+        await panel.getByLabel('Editar instrucción').inputValue(),
+        'Cada domingo envíame un resumen de mis gastos',
+      );
+      if (width <= 390) {
+        const tap = await panel.getByRole('button', { name: 'Pausar', exact: true }).boundingBox();
+        assert.ok(tap.height >= 44);
+      }
+      denied = true;
+      await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+      await panel.getByText(/No se pudieron cargar tus alertas/).waitFor();
+      await panel.getByText('Volver a cargar', { exact: true }).first().waitFor();
+      assert.equal(await panel.getByText('Resumen semanal', { exact: true }).count(), 0);
+      assert.equal(await panel.getByText('Preparar para Codex', { exact: true }).count(), 0);
+      assert.equal(await panel.getByLabel('Editar instrucción').count(), 0);
+      denied = false;
+      await panel.getByText('Calidad y mejoras').click();
+      await panel.getByText(/Alertas e informes privados/).click();
+      await panel.getByText('Ajustes de la organización', { exact: true }).click();
+      await panel.getByLabel('Presupuesto mensual (USD)', { exact: true }).fill('2*3');
+      await panel.getByText('Consumo y actividad').click();
+      await panel.screenshot({
+        path: resolve(output, 'eco-settings-admin-' + width + '.png'),
+        style: screenshotStyle,
+      });
+      await panel.getByRole('button', { name: 'Guardar organización' }).click();
+      await panel
+        .getByText(/6.00 USD/)
+        .first()
+        .waitFor();
+      assert.equal(posts[5].body.monthlyLimitMicros, 6000000);
+      assert.deepEqual(posts[5].body.providers, {
+        speech: 'voice',
+        interpret: 'interpret',
+        speechFallback: '',
+        interpretFallback: '',
+      });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await panel.getByText(/Grupos y temas autorizados/).click();
+      await panel.getByRole('button', { name: /Activar modo dedicado en Grupo/ }).click();
+      await page.getByRole('button', { name: 'Confirmar cambio' }).click();
+      await panel.getByRole('button', { name: /Volver al modo normal en Grupo/ }).waitFor();
+      await panel.getByText('Falta tu consentimiento').waitFor();
+      assert.deepEqual(posts[6], { endpoint: 'assistant/routes/tema', body: { dedicated: true } });
+      await panel.screenshot({
+        path: resolve(output, 'eco-modo-dedicado-' + width + '.png'),
+        style: screenshotStyle,
+      });
+      await panel.getByRole('button', { name: /Revocar Grupo/ }).click();
+      await page.getByRole('button', { name: 'Revocar', exact: true }).click();
+      await panel.getByText('No hay temas autorizados para tu cuenta.').waitFor();
+      assert.equal(posts[7].endpoint, 'assistant/routes/tema');
+      await panel.getByRole('checkbox', { name: /Autorizo que el asistente/ }).check();
+      await panel.getByRole('button', { name: 'Guardar preferencias' }).click();
+      await panel.getByText('Activa el chat directo o conecta un grupo o tema').waitFor();
+      await panel.getByRole('button', { name: 'Activar chat directo', exact: true }).click();
+      await page.getByRole('button', { name: 'Confirmar activación' }).click();
+      await panel.getByText('Activo para ti').waitFor();
+      assert.deepEqual(posts[9], { endpoint: 'assistant/direct', body: { enabled: true, consentVersion: 'v3' } });
+      const stop = panel.getByRole('button', { name: 'Desactivar chat directo' });
+      if (!(await stop.isVisible())) await panel.getByText('Mis preferencias y privacidad').click();
+      await stop.waitFor();
+      await panel.screenshot({ path: resolve(output, 'eco-directo-' + width + '.png'), style: screenshotStyle });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await stop.click();
+      await page.getByRole('button', { name: 'Confirmar desactivación' }).click();
+      await panel.getByText('Activa el chat directo o conecta un grupo o tema').waitFor();
+      assert.deepEqual(posts[10], { endpoint: 'assistant/direct', body: { enabled: false, consentVersion: 'v3' } });
+      await panel.getByText('Clave de OpenAI', { exact: true }).click();
+      const keyDialog = page.getByRole('dialog');
+      await panel.getByRole('button', { name: 'Guardar clave' }).click();
+      const keyInput = keyDialog.getByLabel('Nueva clave de OpenAI');
+      await keyInput.waitFor();
+      assert.equal(await keyInput.getAttribute('type'), 'password');
+      await page.screenshot({
+        path: resolve(output, 'eco-clave-' + width + '.png'),
+        animations: 'disabled',
+        style: '.ant-message { visibility: hidden !important; }',
+      });
+      await keyInput.fill('entrada incorrecta');
+      await keyDialog.getByRole('button', { name: 'Confirmar guardado' }).click();
+      await keyDialog.getByText(/Pega la clave completa/).waitFor();
+      assert.equal(await keyInput.inputValue(), '');
+      assert.equal(keyWrites, 0);
+      await keyInput.fill(synthetic);
+      await keyDialog.getByRole('button', { name: 'Confirmar guardado' }).click();
+      await panel.getByRole('button', { name: 'Reemplazar clave' }).click();
+      await keyInput.waitFor();
+      assert.equal(await keyInput.inputValue(), '');
+      await keyInput.fill(synthetic + '2');
+      await keyDialog.getByRole('button', { name: 'Confirmar reemplazo' }).click();
+      await keyDialog.waitFor({ state: 'hidden' });
+      await panel.getByRole('button', { name: 'Quitar clave' }).click();
+      assert.equal(await keyDialog.locator('input').count(), 0);
+      await keyDialog.getByRole('button', { name: 'Confirmar eliminación' }).click();
+      await panel.getByRole('button', { name: 'Guardar clave' }).waitFor();
+      assert.equal(keyWrites, 3);
+      assert.ok(
+        await page.evaluate(
+          (marker) =>
+            ![document.body.innerText, JSON.stringify(localStorage), JSON.stringify(sessionStorage)].some((value) =>
+              value.includes(marker),
+            ),
+          synthetic,
+        ),
+      );
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.goto('https://local.test/approvals');
+      await page.getByText('Informe privado', { exact: true }).waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.getByRole('button', { name: 'Corregir y aprobar' }).first().click();
+      await page.getByRole('dialog').waitFor();
+      denied = true;
+      await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+      await page.getByText(/Cambió tu acceso a Aprobaciones/).waitFor();
+      assert.equal(await page.getByRole('dialog').count(), 0);
+      assert.equal(await page.getByText('Informe privado', { exact: true }).count(), 0);
+      await page.close();
+      console.log(
+        'OK',
+        width,
+        posts.map((p) => p.endpoint),
+      );
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

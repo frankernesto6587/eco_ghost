@@ -83,9 +83,18 @@ export class OrganizationsController {
   @ApiOperation({ summary: 'Regenerate invite token, optionally expel members (OWNER only)' })
   async regenerateToken(
     @Param('id') id: string,
+    @CurrentUser('id') userId: string,
     @Body() dto: RegenerateTokenDto,
   ) {
-    return this.organizationsService.regenerateToken(id, dto.expelMemberIds);
+    return this.organizationsService.regenerateToken(id, userId, dto.expelMemberIds);
+  }
+
+  @Post(':id/telegram-pairing')
+  @UseGuards(RolesGuard, OrgParamGuard)
+  @Roles(Role.OWNER)
+  @ApiOperation({ summary: 'Generate a one-time Telegram group pairing code (OWNER only)' })
+  async generateTelegramPairing(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    return this.organizationsService.generateTelegramPairing(id, userId);
   }
 
   @Post(':id/disconnect-telegram')
@@ -110,9 +119,10 @@ export class OrganizationsController {
   async updateMemberRole(
     @Param('id') id: string,
     @Param('memberId') memberId: string,
+    @CurrentUser('id') userId: string,
     @Body() dto: UpdateRoleDto,
   ) {
-    return this.organizationsService.updateMemberRole(id, memberId, dto);
+    return this.organizationsService.updateMemberRole(id, memberId, userId, dto);
   }
 
   @Patch(':id/members/:memberId/approval')
@@ -136,7 +146,8 @@ export class OrganizationsController {
   async removeMember(
     @Param('id') id: string,
     @Param('memberId') memberId: string,
+    @CurrentUser('id') userId: string,
   ) {
-    await this.organizationsService.removeMember(id, memberId);
+    await this.organizationsService.removeMember(id, memberId, userId);
   }
 }

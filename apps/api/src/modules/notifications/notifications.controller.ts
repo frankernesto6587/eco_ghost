@@ -1,9 +1,11 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { IsArray, IsOptional, IsString } from 'class-validator';
+import { Notification, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CurrentUser, OrgId } from '../../common/decorators';
 import { RolesGuard } from '../../common/guards';
+import { notificationAccess } from './notification-access';
 
 export class MarkReadDto {
   @ApiPropertyOptional({ description: 'Ids a marcar como leidos; sin ids, todos' })
@@ -23,21 +25,20 @@ export class NotificationsController {
 
   @Get()
   @ApiOperation({ summary: 'Mis avisos, los mas nuevos primero' })
-  list(@OrgId() orgId: string, @CurrentUser('id') userId: string) {
-    return this.prisma.notification.findMany({
-      where: { orgId, userId },
-      orderBy: { createdAt: 'desc' },
-      take: 50,
-    });
+  async list(@OrgId() orgId: string, @CurrentUser('id') userId: string) {
+    const allowed = await notificationAccess(this.prisma, orgId, userId);
+    return this.prisma.$queryRaw<Notification[]>`
+      SELECT n.* FROM notifications n WHERE ${allowed} ORDER BY n."createdAt" DESC, n.id DESC LIMIT 50`;
   }
 
   @Post('read')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Marcar como leidos' })
   async markRead(@OrgId() orgId: string, @CurrentUser('id') userId: string, @Body() dto: MarkReadDto) {
-    await this.prisma.notification.updateMany({
-      where: { orgId, userId, isRead: false, ...(dto.ids?.length && { id: { in: dto.ids } }) },
-      data: { isRead: true },
-    });
+    if (dto.ids?.length === 0) return;
+    const allowed = await notificationAccess(this.prisma, orgId, userId);
+    const selected = dto.ids ? Prisma.sql`AND n.id IN (${Prisma.join(dto.ids)})` : Prisma.empty;
+    await this.prisma.$executeRaw`
+      UPDATE notifications n SET "isRead" = true WHERE NOT n."isRead" AND ${allowed} ${selected}`;
   }
 }

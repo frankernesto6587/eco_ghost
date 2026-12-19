@@ -40,7 +40,8 @@ export function AppLayout() {
   const { logout } = useAuth();
   const { sidebarCollapsed, toggleSidebar, isDark, setThemeMode, setIsMobile } = useUIStore();
   const { canWrite, canApprove } = usePermissions();
-  const approvalCounts = useApprovalCounts().data;
+  const countsQuery = useApprovalCounts();
+  const approvalCounts = canWrite && countsQuery.isSuccess ? countsQuery.data : undefined;
   // Quien aprueba ve lo que espera revision; quien anota, lo que le rechazaron.
   const approvalBadge = canApprove ? approvalCounts?.toReview ?? 0 : approvalCounts?.mine.rejected ?? 0;
   const setCurrentOrg = useAuthStore((state) => state.setCurrentOrg);

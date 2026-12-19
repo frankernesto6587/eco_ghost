@@ -21,21 +21,50 @@ export function canManageRoutes(role: string, admin: boolean) {
   return role === 'OWNER' && admin === true;
 }
 
-/** El consentimiento personal también es posible sin vincular ningún grupo. */
-export function assistantAccess(data: AssistantSettingsData, userId: string, linked: boolean) {
-  const { config, personal, models } = data;
-  const allowed = !config.allowedUsers.length || config.allowedUsers.includes(userId);
+export type TelegramLink = boolean | 'loading' | 'error';
+
+function accessBarrier(data: AssistantSettingsData, userId: string, linked: TelegramLink) {
+  const { config, models } = data;
+  if (!data.ready) return {
+    status: 'Servidor sin configurar', hint: 'Antes de usar el chat directo hay que configurar el asistente en el servidor.',
+  };
+  if (!config.enabled) return {
+    status: 'Desactivado', hint: 'El asistente está desactivado para esta organización.',
+  };
+  if (config.allowedUsers.length && !config.allowedUsers.includes(userId)) return {
+    status: 'Tu usuario no está autorizado', hint: 'El propietario debe autorizar tu usuario para usar el asistente.',
+  };
+  if (linked === false) return {
+    status: 'Falta vincular Telegram', hint: 'Vincula tu cuenta en la sección «Vincular Telegram» de esta página.',
+  };
+  if (linked === 'error') return {
+    status: 'No se pudo comprobar Telegram', hint: 'Pulsa Reintentar en Cuenta de Telegram para comprobar tu acceso.',
+  };
+  if (linked !== true) return {
+    status: 'Comprobando Telegram', hint: 'Espera a que termine la comprobación de tu cuenta.',
+  };
   const providersReady = (['speech', 'interpret'] as const).every((stage) =>
     models.some((model) => model.stage === stage && model.id === config.providers[stage]));
-  const canConsent = data.ready && config.enabled && allowed && linked && providersReady && !!data.consentVersion;
+  if (!providersReady) return {
+    status: 'Revisa los modelos', hint: 'La organización necesita modelos disponibles para transcripción e interpretación.',
+  };
+  if (!data.consentVersion) return {
+    status: 'Actualiza los ajustes', hint: 'Actualiza los ajustes para revisar las condiciones de uso del asistente.',
+  };
+}
+
+/** El consentimiento personal también es posible sin vincular ningún grupo. */
+export function assistantAccess(data: AssistantSettingsData, userId: string, linked: TelegramLink) {
+  const { personal } = data;
+  const barrier = accessBarrier(data, userId, linked);
+  const canConsent = !barrier;
   const direct = personal.direct === true;
   const consented = canConsent && personal.consent === true;
   const active = consented && (direct || data.routes.length > 0);
-  const status = !data.ready ? 'Servidor sin configurar' : !config.enabled ? 'Desactivado' :
-    !allowed ? 'Tu usuario no está autorizado' : !linked ? 'Falta vincular Telegram' :
-      !canConsent ? 'Revisa los modelos' : !consented ? 'Falta tu consentimiento' :
-        !active ? 'Activa el chat directo o conecta un grupo o tema' : 'Activo para ti';
-  return { canConsent, consented, direct, canToggleDirect: direct || consented, active, status };
+  const status = barrier?.status ?? (!consented ? 'Falta tu consentimiento' :
+    !active ? 'Activa el chat directo o conecta un grupo o tema' : 'Activo para ti');
+  const directHint = barrier?.hint ?? (consented ? null : 'Revisa los datos y guarda tu consentimiento para usar el chat directo.');
+  return { canConsent, consented, direct, canToggleDirect: direct || consented, active, status, directHint };
 }
 
 export function alertDestinations({ routes, personal }: Pick<AssistantSettingsData, 'routes' | 'personal'>) {

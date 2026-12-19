@@ -58,9 +58,14 @@ export class TelegramService {
     if (msg.chat.type === 'private') {
       if (!msg.text || (command !== '/start' && !personalCode.test(text))) return;
       const code = command === '/start' ? rest : text;
-      if (!code) return send('Abre Ajustes en Eco y genera un código de vinculación personal.');
-      const linked = await this.access.linkPrivate(telegramId, code);
-      return send(linked ? '✅ Tu Telegram está vinculado a Eco.' : 'Código no válido o caducado. Genera otro en Ajustes de Eco.');
+      if (code && await this.access.linkPrivate(telegramId, code)) return send('✅ Tu Telegram está vinculado a Eco.');
+      // El enlace de inicio se puede volver a abrir tras consumir el código.
+      if (await this.access.isLinked(telegramId)) {
+        return send('Tu Telegram ya está vinculado a Eco. Revisa el chat directo en Ajustes → Asistente de Telegram.');
+      }
+      return send(code
+        ? 'Código no válido o caducado. Genera otro en Ajustes de Eco.'
+        : 'Abre Ajustes en Eco y genera un código de vinculación personal.');
     }
 
     const connect = command === '/conectar' || command === '/start';
@@ -72,13 +77,16 @@ export class TelegramService {
     // Un pie de audio o documento solo permite anular un código personal expuesto.
     if (!msg.text) return;
     if (connect) {
+      if (command === '/start' && !rest) {
+        return send('Usa /balance, /resumen o /deudas para recibir consultas por privado. Para conectar el grupo, usa /conectar con un código de grupo.');
+      }
       if (!rest) return send('Genera un código de grupo en Organización → Telegram de Eco.');
       const connected = await this.access.connect(actor, rest);
       // Solo se intenta retirar el comando de emparejamiento, nunca conversaciones ni audios.
       if (connected) await this.client.delete(chatId, msg.message_id).catch(() => undefined);
       return send(connected
         ? '✅ Grupo o tema conectado. Aquí se aplican los ajustes del asistente de la organización.'
-        : 'Solo el propietario vinculado que administra el grupo puede usar un código de grupo vigente.');
+        : 'No se pudo conectar este grupo o tema. Revisa los permisos y el código en Organización → Telegram.');
     }
 
     // Una respuesta pertenece a su diálogo. Nunca la reinterpretamos como alta tradicional.
@@ -92,7 +100,7 @@ export class TelegramService {
     if (!expense && !['/balance', '/resumen', '/deudas', '/cuenta', '/desconectar', '/clasico'].includes(command)) return;
     const ctx = await this.access.authorize(actor);
     if (receivedAt && ctx?.joinedAt && receivedAt < ctx.joinedAt) return;
-    if (!ctx) return send('Se requiere una cuenta vinculada y acceso a este grupo y tema. Revisa Ajustes en Eco.');
+    if (!ctx) return send('No hay acceso a esta función en este grupo o tema. Revisa los permisos en Eco.');
     switch (command) {
       case '/balance': return this.balance(ctx);
       case '/resumen': return this.summary(ctx);

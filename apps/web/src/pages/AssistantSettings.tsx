@@ -12,7 +12,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import {
   alertDestinations, aliasesRecord, assistantAccess, assistantConfig, assistantLimits, assistantNumber,
   canManageRoutes, routeMode, routeName,
-  type AssistantLimit, type ConfigDraft, type PreferencesDraft,
+  type AssistantLimit, type ConfigDraft, type PreferencesDraft, type TelegramLink,
 } from '@/lib/assistantSettings';
 import { formatScaled, type NumberDraft } from '@/lib/calculation';
 import { formatRelativeDate } from '@/lib/formatters';
@@ -38,7 +38,7 @@ type Change =
   | { kind: 'direct'; enabled: boolean }
   | { kind: 'revoke'; id: string };
 
-export function AssistantSettings({ linked }: { linked: boolean }) {
+export function AssistantSettings({ linked }: { linked: TelegramLink }) {
   const org = useAuthStore((state) => state.currentOrg);
   const userId = useAuthStore((state) => state.user?.id);
   const { canWrite } = usePermissions();
@@ -47,7 +47,7 @@ export function AssistantSettings({ linked }: { linked: boolean }) {
 }
 
 function Panel({ linked, orgId, orgName, userId, role }: {
-  linked: boolean; orgId: string; orgName: string; userId: string; role: string;
+  linked: TelegramLink; orgId: string; orgName: string; userId: string; role: string;
 }) {
   const { message } = App.useApp();
   const client = useQueryClient();
@@ -55,6 +55,7 @@ function Panel({ linked, orgId, orgName, userId, role }: {
   const queryKey = ['assistant-settings', orgId, userId, role, linked];
   const query = useQuery({
     queryKey,
+    enabled: linked !== 'loading',
     queryFn: ({ signal }) => {
       assertRecipient(orgId, userId);
       return assistantService.settings(signal);
@@ -128,7 +129,10 @@ function Panel({ linked, orgId, orgName, userId, role }: {
         <span className={s.sectionIcon}><Bot size={18} /></span>
         <h2 className={s.sectionTitle} id="assistant-title">Asistente de Telegram</h2>
         <Button className={css.refresh} type="text" aria-label="Actualizar ajustes y consumo" icon={<RefreshCw size={15} />}
-          loading={busy} onClick={() => refresh()} />
+          loading={busy || linked === 'loading'} onClick={() => {
+            void client.invalidateQueries({ queryKey: ['telegram-status', userId] });
+            void refresh();
+          }} />
       </div>
       {query.isError ? <QueryError message="No se pudieron cargar los ajustes del asistente." onRetry={() => query.refetch()} /> :
         !data || !access ? <Spin /> : (
@@ -197,7 +201,7 @@ function DirectChat({ orgName, access, busy, onChange }: {
     <div className={css.notice}>
       <strong>Chat directo · {direct ? (consented ? 'Activo' : 'En pausa') : 'Desactivado'}</strong>
       <div>Envía textos y audios al bot en privado para trabajar con {orgName}, incluso sin grupos.</div>
-      {!consented && <div>Para usarlo, vincula Telegram y guarda tu consentimiento con el asistente configurado.</div>}
+      {access.directHint && <div>{access.directHint}</div>}
       <div>
         <Button disabled={busy || !canToggleDirect} danger={direct} onClick={() => setConfirming(true)}>{action}</Button>
       </div>

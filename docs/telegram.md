@@ -8,6 +8,8 @@
 
 ## Chat directo
 
+**Si ya vinculaste Telegram, conserva ese vínculo.** El vínculo identifica tu usuario en Eco. El chat directo elige la organización en la que se atenderán tus mensajes privados. Enviar `/start` sin código consulta el estado del chat. Si Eco indica que no pudo comprobar la vinculación, pulsa **Reintentar** antes de generar un código.
+
 Pulsa **Activar chat directo** en tus preferencias. Puedes escribir o enviar notas de voz en la conversación privada con el bot sin conectarlo a ningún grupo. Usa el chat principal sin temas privados. Prueba con «¿Cuánto gasté este mes?» o «700 agua». La primera consulta el libro vigente. La segunda abre un borrador. El resultado de la consulta incluye el nombre de la organización. Para continuar, responde al último informe activo del chat directo o al formulario correspondiente. Si respondes a un informe antiguo o recibido desde otra conversación, Eco te pedirá un mensaje nuevo.
 
 Solo puedes tener una organización activa en el chat privado. Para cambiarla, desactiva el chat en la primera y actívalo en la segunda. Desactivarlo cancela los formularios privados abiertos, elimina su contexto de consultas y sus alertas vinculadas. Las solicitudes ya enviadas siguen en Aprobaciones, visibles para los usuarios autorizados de Eco. Los pagos posteriores de una deuda creada por chat directo tampoco se anuncian en el grupo.

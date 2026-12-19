@@ -26,6 +26,8 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
   const chatId = -origin,
     telegramId = origin + 1,
     threadId = 7;
+  const unlinkedId = telegramId + 12000000;
+  const testChats = [chatId, telegramId, unlinkedId].map(BigInt);
   let message = origin + 1000,
     updateId = origin;
   let orgId: string, userId: string, accountId: string;
@@ -104,7 +106,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       await worker.tick();
       await worker.onModuleDestroy();
       const stuck = await db.telegramInbox.findMany({
-        where: { chatId: { in: [BigInt(chatId), BigInt(telegramId)] }, state: { not: 'DONE' } },
+        where: { chatId: { in: testChats }, state: { not: 'DONE' } },
       });
       if (!stuck.length) return;
       expect(stuck.some((r) => r.lastError)).toBe(false);
@@ -119,7 +121,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     await worker.onModuleDestroy();
     expect(
       await db.telegramInbox.count({
-        where: { chatId: { in: [BigInt(chatId), BigInt(telegramId)] }, state: { not: 'DONE' } },
+        where: { chatId: { in: testChats }, state: { not: 'DONE' } },
       }),
     ).toBe(0);
   }
@@ -201,7 +203,7 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
   });
   afterAll(async () => {
     if (orgId) {
-      await db.telegramInbox.deleteMany({ where: { chatId: { in: [BigInt(chatId), BigInt(telegramId)] } } });
+      await db.telegramInbox.deleteMany({ where: { chatId: { in: testChats } } });
       await db.telegramOutbox.deleteMany({ where: { orgId } });
       await db.organization.delete({ where: { id: orgId } });
     }
@@ -445,6 +447,48 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
     expect(excluded).toBe(true);
     expect(interpret).toHaveBeenCalledTimes(calls + 4);
   });
+  it('distingue vínculo, chat directo y consentimiento antes de pedir datos en privado', async () => {
+    const send = async (text: string, sender = telegramId) => {
+      const before = bot.send.mock.calls.length;
+      await post({
+        update_id: ++updateId,
+        message: { chat: { id: sender, type: 'private' }, from: { id: sender }, message_id: ++message, text },
+      });
+      await flush();
+      expect(bot.send).toHaveBeenCalledTimes(before + 1);
+      const last = bot.send.mock.calls.at(-1)!;
+      expect(last[0]).toBe(BigInt(sender));
+      return last[1];
+    };
+    const access = app.get(DirectController);
+    const { consentVersion } = await app.get(SettingsController).settings(orgId, userId);
+    const before = interpret.mock.calls.length;
+    const downloads = bot.download.mock.calls.length;
+    const link = { where: { id: userId }, select: { telegramId: true } };
+    expect(await send('/start', unlinkedId)).toContain('Vincula tu Telegram');
+    for (const text of ['/start', '/balance', '700 agua']) {
+      const notice = await send(text);
+      expect(notice).toContain('ya está vinculado');
+      expect(notice).toContain('Activar chat directo');
+    }
+    expect(await db.assistantRoute.count({ where: { privateUserId: userId } })).toBe(0);
+    await access.change(orgId, userId, { enabled: true, consentVersion });
+    try {
+      expect(await send('/start')).toContain('chat directo está activo');
+      await db.assistantPreference.updateMany({ where: { orgId, userId }, data: { consentScope: 'anterior' } });
+      expect(await send('/start')).toContain('guarda tu consentimiento');
+      expect(await send('700 agua')).toContain('guarda tu consentimiento');
+      await db.assistantSettings.update({ where: { orgId }, data: { enabled: false } });
+      expect(await send('/start')).toContain('Revisa si el asistente está habilitado');
+    } finally {
+      await db.assistantSettings.update({ where: { orgId }, data: { enabled: true } });
+      await db.assistantPreference.updateMany({ where: { orgId, userId }, data: { consentScope: consentVersion } });
+      await access.change(orgId, userId, { enabled: false, consentVersion });
+    }
+    expect(await db.user.findUniqueOrThrow(link)).toEqual({ telegramId: BigInt(telegramId) });
+    expect(interpret).toHaveBeenCalledTimes(before);
+    expect(bot.download).toHaveBeenCalledTimes(downloads);
+  });
   it('el chat directo es personal y opcional. Consulta, audio y botones quedan en privado hasta crear PENDING', async () => {
     const chat = { id: telegramId, type: 'private' as const };
     const privateText = (text: string) => ({
@@ -589,7 +633,12 @@ real('Eco · webhook, conversación y contabilidad con PostgreSQL', () => {
       const before = bot.send.mock.calls.length;
       await post({
         update_id: ++updateId,
-        message: { chat: { id: telegramId, type: 'private' }, from: base.from, message_id: ++message, text: '/balance' },
+        message: {
+          chat: { id: telegramId, type: 'private' },
+          from: base.from,
+          message_id: ++message,
+          text: '/balance',
+        },
       });
       await flush();
       expect(bot.send).toHaveBeenCalledTimes(before + 1);

@@ -6,7 +6,7 @@ import { seal, unseal } from '../telegram/telegram-crypto';
 import { TelegramMessage, TelegramUpdate, telegramReplyId, updateActor } from '../telegram/telegram-update';
 import { telegramAddressing, telegramCommand } from '../telegram/telegram-addressing';
 import { Batches, changesFor } from './batches';
-import { Access, Configuration, object, scope, valid } from './configuration';
+import { Access, Configuration, object, ready, scope, valid } from './configuration';
 import { Batch, Screen, visible } from './forms';
 import { ReviewService } from './review.service';
 import { Interactions } from './interactions';
@@ -35,6 +35,29 @@ export class AssistantService {
     private readonly insights: Insights,
   ) {}
 
+  // Solo se llama en un chat privado con remitente y chat verificados.
+  // El vínculo personal puede existir antes de elegir una organización para el chat.
+  private async directHelp(telegramId: bigint, access: Access | null) {
+    if (access?.consent) {
+      return 'Tu chat directo está activo. Envía un texto o audio, o consulta con /balance, /resumen o /deudas.';
+    }
+    const path = 'Ajustes → Asistente de Telegram → Mis preferencias y privacidad';
+    if (access) {
+      return ready()
+        ? 'Tu Telegram ya está vinculado. Revisa y guarda tu consentimiento en ' + path + '.'
+        : 'Tu Telegram ya está vinculado. El asistente no está disponible en este momento.';
+    }
+    const user = await this.config.db.user.findUnique({
+      where: { telegramId },
+      select: { assistantPrivateRoute: { select: { id: true } } },
+    });
+    if (!user) return 'Vincula tu Telegram desde Ajustes de Eco. Abre el enlace o envíame el código por privado.';
+    if (user.assistantPrivateRoute) {
+      return 'Tu Telegram ya está vinculado. Revisa si el asistente está habilitado y tienes permiso en la organización de tu chat directo.';
+    }
+    return 'Tu Telegram ya está vinculado. En Eco abre ' + path + ' y pulsa «Activar chat directo».';
+  }
+
   async handleUpdate(update: TelegramUpdate, receivedAt?: Date): Promise<boolean> {
     const msg = update.message,
       cq = update.callback_query;
@@ -55,17 +78,9 @@ export class AssistantService {
     if (/^[\w-]{32}$/.test(raw) || (command === 'start' && (!direct || raw.replace(commandPattern, ''))))
       return false;
     if (!direct && classic.includes(command)) return false;
-    if (direct && command && classic.includes(command)) {
-      const aliases: Record<string, string> = { balance: 'saldo', resumen: 'resumen', deudas: 'deudas' };
-      if (aliases[command]) raw = aliases[command];
-      else {
-        await this.client.send(
-          BigInt(ref!.chat.id),
-          'Vincula tu cuenta en Eco y activa Chat directo en Ajustes → Asistente de Telegram. Después envía un texto o audio. Usa /balance, /resumen o /deudas para consultar.',
-        );
-        return true;
-      }
-    }
+    const aliases: Record<string, string> = { balance: 'saldo', resumen: 'resumen', deudas: 'deudas' };
+    const directCommand = direct && classic.includes(command);
+    if (directCommand && aliases[command]) raw = aliases[command];
     if (secrets.test(raw)) return true;
     const doc = msg?.document ?? msg?.photo?.at(-1);
     const audio = msg?.voice ?? msg?.audio;
@@ -107,6 +122,10 @@ export class AssistantService {
       if (cq) await this.client.answerCallback(cq.id, 'El destino de esta conversación ha cambiado.');
       return true;
     }
+    if (directCommand && !aliases[command]) {
+      await send(await this.directHelp(actor.telegramId, a));
+      return true;
+    }
     // En un tema compartido no se descarga ni interpreta contenido ambiental. Solo el
     // atajo de un único gasto puede llegar al canal tradicional fuera de una respuesta.
     if (!direct && !a?.dedicated && !explicit && !addressed && !form && !cq) {
@@ -128,8 +147,8 @@ export class AssistantService {
       } else if (direct || explicit || addressed || form) {
         await send(
           direct
-            ? 'Vincula tu cuenta y activa el chat directo para una organización en Ajustes → Asistente de Telegram.'
-            : 'Para usar el asistente vincula tu cuenta y revisa permisos y consentimiento en Ajustes de Eco.',
+            ? await this.directHelp(actor.telegramId, a)
+            : 'Revisa en Eco los permisos y el consentimiento del asistente. Si este grupo o tema aún no está autorizado, el propietario puede hacerlo en Organización → Telegram.',
         );
       }
       return true;

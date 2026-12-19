@@ -64,6 +64,66 @@ test('se puede consentir sin grupos y solo activar el chat tras guardar el conse
   assert.ok(paused.direct && !paused.active && paused.canToggleDirect);
 });
 
+test('solo una respuesta booleana de Telegram confirma el estado del vínculo', async () => {
+  const original = api.defaults.adapter;
+  const signal = new AbortController().signal;
+  try {
+    for (const data of [{ linked: true }, { linked: false }, null, {}, { linked: 'false' }, { linked: 1 }]) {
+      api.defaults.adapter = async (config) => {
+        assert.equal(config.url, '/users/telegram-link');
+        assert.equal(config.method, 'get');
+        assert.equal(config.signal, signal);
+        return { data, status: 200, headers: {}, statusText: 'OK', config };
+      };
+      if (typeof data?.linked === 'boolean') {
+        assert.equal(await assistantService.telegramLink(signal), data.linked);
+      } else {
+        await assert.rejects(assistantService.telegramLink(signal), /Estado de Telegram no disponible/);
+      }
+    }
+    api.defaults.adapter = async () => { throw new Error('Error temporal'); };
+    await assert.rejects(assistantService.telegramLink(signal), /Error temporal/);
+  } finally {
+    api.defaults.adapter = original;
+  }
+});
+
+test('la carga y los errores del vínculo impiden activar el chat sin pedir una nueva vinculación', () => {
+  const granted = { ...settings, personal: { ...settings.personal, consent: true } };
+  for (const [link, status] of [['loading', 'Comprobando Telegram'], ['error', 'No se pudo comprobar Telegram']]) {
+    const access = assistantAccess(granted, 'u1', link);
+    assert.equal(access.status, status);
+    assert.equal(access.canConsent, false);
+    assert.equal(access.canToggleDirect, false);
+    assert.doesNotMatch(access.directHint, /vincula/i);
+    const paused = assistantAccess({ ...granted, personal: { ...granted.personal, direct: true } }, 'u1', link);
+    assert.ok(!paused.active && paused.canToggleDirect);
+  }
+  const unlinked = assistantAccess(granted, 'u1', false);
+  assert.equal(unlinked.status, 'Falta vincular Telegram');
+  assert.match(unlinked.directHint, /Vincula tu cuenta/);
+  const restored = assistantAccess(granted, 'u1', true);
+  assert.equal(restored.directHint, null);
+  assert.ok(restored.canToggleDirect);
+});
+
+test('una cuenta ya vinculada muestra el requisito pendiente de consentimiento, modelos, permisos o configuración', () => {
+  for (const [change, status, hint] of [
+    [{}, 'Falta tu consentimiento', /guarda tu consentimiento/],
+    [{ models: [] }, 'Revisa los modelos', /transcripción e interpretación/],
+    [{ ready: false }, 'Servidor sin configurar', /servidor/],
+    [{ config: { ...settings.config, enabled: false } }, 'Desactivado', /desactivado/],
+    [{ config: { ...settings.config, allowedUsers: ['u2'] } }, 'Tu usuario no está autorizado', /autorizar/],
+    [{ consentVersion: '' }, 'Actualiza los ajustes', /Actualiza/],
+  ]) {
+    const access = assistantAccess({ ...settings, ...change }, 'u1', true);
+    assert.equal(access.status, status);
+    assert.match(access.directHint, hint);
+    assert.doesNotMatch(access.directHint, /vincula/i);
+    assert.equal(access.canToggleDirect, false);
+  }
+});
+
 test('el selector de alertas distingue el chat directo sin mostrar el identificador privado', () => {
   const personal = { ...settings.personal, consent: true, direct: true, directRouteId: 'privado' };
   assert.deepEqual(alertDestinations({ routes: [general], personal }), [

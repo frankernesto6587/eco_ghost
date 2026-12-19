@@ -19,6 +19,9 @@ const callback = (data: string): TelegramCallback => ({
 const update = (text: string): TelegramUpdate => ({
   update_id: 1, message: { ...reference, from: { id: 42 }, text },
 });
+const privateUpdate = (text: string, from = 42): TelegramUpdate => ({
+  update_id: 2, message: { message_id: 5, from: { id: from }, chat: { id: 42, type: 'private' }, text },
+});
 const env = process.env;
 beforeEach(() => {
   process.env = { ...env, TELEGRAM_WEBHOOK_SECRET: 'testing', TELEGRAM_BOT_USERNAME: '@Eco_bot' };
@@ -35,6 +38,7 @@ function fixture(state = 'CONFIRM') {
   const access = {
     authorize: jest.fn().mockResolvedValue(ctx), revokeExposedCode: jest.fn().mockResolvedValue(false),
     linkPrivate: jest.fn().mockResolvedValue(true), connect: jest.fn().mockResolvedValue(true),
+    isLinked: jest.fn().mockResolvedValue(false),
   };
   const client = { send: jest.fn(), answerCallback: jest.fn(), edit: jest.fn(), delete: jest.fn().mockResolvedValue(true) };
   const db = {
@@ -153,14 +157,71 @@ describe('Telegram clásico', () => {
   it('admite la vinculación privada y de grupo sin mezclar destinos', async () => {
     const { service, access } = fixture();
     const code = 'Tx_1'.repeat(8);
-    await service.handleUpdate({ update_id: 4, message: {
-      message_id: 5, from: { id: 42 }, chat: { id: 42, type: 'private' }, text: '@Eco_bot /start ' + code,
-    } });
+    await service.handleUpdate(privateUpdate('@Eco_bot /start ' + code));
     expect(access.linkPrivate).toHaveBeenCalledWith(ctx.telegramId, code);
+    expect(access.isLinked).not.toHaveBeenCalled();
     expect(access.connect).not.toHaveBeenCalled();
     await service.handleUpdate(update('@Eco_bot /conectar ' + code));
     expect(access.connect).toHaveBeenCalledWith({ chatId: -100n, threadId: 7, telegramId: 42n }, code);
     expect(access.linkPrivate).toHaveBeenCalledTimes(1);
+  });
+
+  it('consulta únicamente el vínculo personal del remitente, sin cargar datos de su cuenta', async () => {
+    const { db, client } = fixture();
+    const access = new TelegramAccessService(db as unknown as PrismaService, client as unknown as TelegramClient);
+    db.user.findUnique.mockResolvedValueOnce({ id: 'author' }).mockResolvedValueOnce(null);
+    await expect(access.isLinked(42n)).resolves.toBe(true);
+    await expect(access.isLinked(43n)).resolves.toBe(false);
+    expect(db.user.findUnique).toHaveBeenCalledWith({ where: { telegramId: 42n }, select: { id: true } });
+    expect(db.user.findUnique).toHaveBeenCalledWith({ where: { telegramId: 43n }, select: { id: true } });
+  });
+
+  it('al abrir de nuevo el enlace o usar /start en privado reconoce el vínculo actual sin pedir otro código', async () => {
+    const { service, access, client } = fixture();
+    const code = 'Tx_1'.repeat(8);
+    access.linkPrivate.mockResolvedValue(false);
+    access.isLinked.mockResolvedValue(true);
+    for (const text of ['/start', '/start@Eco_bot ' + code, code]) {
+      await service.handleUpdate(privateUpdate(text));
+    }
+    expect(access.linkPrivate.mock.calls).toEqual([[42n, code], [42n, code]]);
+    expect(access.isLinked.mock.calls).toEqual([[42n], [42n], [42n]]);
+    expect(client.send).toHaveBeenCalledTimes(3);
+    for (const [chat, text] of client.send.mock.calls) {
+      expect(chat).toBe(42n);
+      expect(text).toContain('ya está vinculado');
+      expect(text).not.toMatch(/código|genera/i);
+      expect(text).not.toContain(code);
+    }
+  });
+
+  it('solo solicita el código cuando falta el vínculo y descarta mensajes privados de otro remitente', async () => {
+    const { service, access, client } = fixture();
+    access.linkPrivate.mockResolvedValue(false);
+    await service.handleUpdate(privateUpdate('/start', 99));
+    expect(access.isLinked).not.toHaveBeenCalled();
+    await service.handleUpdate(privateUpdate('/start'));
+    await service.handleUpdate(privateUpdate('/start ' + 'Tx_1'.repeat(8)));
+    expect(client.send).toHaveBeenCalledTimes(2);
+    expect(client.send.mock.calls[0][1]).toContain('vinculación personal');
+    expect(client.send.mock.calls[1][1]).toContain('no válido o caducado');
+  });
+
+  it('la ayuda y los avisos de acceso en el grupo no informan del vínculo personal', async () => {
+    const { service, access, client } = fixture();
+    access.authorize.mockResolvedValue(null);
+    access.connect.mockResolvedValue(false);
+    for (const text of ['/start', '/conectar ' + 'Tx_1'.repeat(8), '/balance']) {
+      await service.handleUpdate(update(text));
+    }
+    expect(access.isLinked).not.toHaveBeenCalled();
+    expect(client.send).toHaveBeenCalledTimes(3);
+    expect(client.send.mock.calls[0][1]).toContain('/balance');
+    for (const [chat, text, options] of client.send.mock.calls) {
+      expect(chat).toBe(-100n);
+      expect(options).toEqual({ threadId: 7 });
+      expect(text).not.toMatch(/vincul|cuenta|Tx_1/i);
+    }
   });
 
   it('responder a un formulario no crea un gasto clásico, pero un mensaje nuevo en el tema sí', async () => {

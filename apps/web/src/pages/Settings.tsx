@@ -11,7 +11,9 @@ import { UserOutlined, SunOutlined, MoonOutlined, DesktopOutlined, LockOutlined,
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { App } from 'antd';
-import { api } from '@/services/api';
+import { api, assertRecipient } from '@/services/api';
+import { assistantService } from '@/services/assistant.service';
+import type { TelegramLink } from '@/lib/assistantSettings';
 import { useAuthStore } from '@/store/auth.store';
 import { useUIStore } from '@/store/ui.store';
 import type { UserProfile } from '@ecoghost/shared';
@@ -36,11 +38,6 @@ async function changePassword(payload: { currentPassword: string; newPassword: s
   return data;
 }
 
-async function getTelegramStatus(): Promise<{ linked: boolean }> {
-  const { data } = await api.get('/users/telegram-link');
-  return data;
-}
-
 async function generateTelegramLink(): Promise<{ code: string; expiresAt: string }> {
   const { data } = await api.post('/users/telegram-link');
   return data;
@@ -57,6 +54,7 @@ export default function SettingsPage() {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
   const storeUser = useAuthStore((state) => state.user);
+  const org = useAuthStore((state) => state.currentOrg);
   const { themeMode, setThemeMode } = useUIStore();
   const [form] = Form.useForm<{ name: string; email: string }>();
   const [passwordForm] = Form.useForm<{ currentPassword: string; newPassword: string; confirmPassword: string }>();
@@ -72,12 +70,23 @@ export default function SettingsPage() {
     queryFn: fetchProfile,
   });
 
-  const { data: telegramStatus, refetch: refetchTelegram } = useQuery({
-    queryKey: ['telegram-status', storeUser?.id],
-    queryFn: getTelegramStatus,
-    refetchInterval: (query) => telegramCode && !query.state.data?.linked &&
+  const telegram = useQuery({
+    queryKey: ['telegram-status', storeUser?.id, org?.id, org?.role],
+    queryFn: ({ signal }) => {
+      if (org && storeUser) assertRecipient(org.id, storeUser.id);
+      return assistantService.telegramLink(signal);
+    },
+    enabled: !!storeUser,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    networkMode: 'always',
+    refetchOnWindowFocus: 'always',
+    refetchInterval: (query) => telegramCode && query.state.data === false &&
       Date.parse(telegramCode.expiresAt) > Date.now() ? 5000 : false,
   });
+  const linked: TelegramLink = telegram.isError ? 'error' :
+    telegram.isSuccess && telegram.isFetchedAfterMount ? telegram.data : 'loading';
 
   const user = profile ?? storeUser;
 
@@ -126,7 +135,7 @@ export default function SettingsPage() {
     mutationFn: unlinkTelegram,
     onSuccess: () => {
       setTelegramCode(null);
-      refetchTelegram();
+      void telegram.refetch();
       message.success('Telegram desvinculado');
     },
     onError: () => {
@@ -257,10 +266,20 @@ export default function SettingsPage() {
         <div className={s.section}>
           <div className={s.sectionHead}>
             <span className={s.sectionIcon}><SendOutlined /></span>
-            <h2 className={s.sectionTitle}>Vincular Telegram</h2>
+            <h2 className={s.sectionTitle}>{linked === false ? 'Vincular Telegram' : 'Cuenta de Telegram'}</h2>
           </div>
 
-          {telegramStatus?.linked ? (
+          {linked === 'loading' ? (
+            <div className={s.telegramStatus} role="status">
+              <Spin size="small" />
+              <span className={s.statusText}>Comprobando el vínculo con Telegram…</span>
+            </div>
+          ) : linked === 'error' ? (
+            <div>
+              <p className={s.telegramInfo} role="alert">No se pudo comprobar el vínculo con Telegram.</p>
+              <Button onClick={() => telegram.refetch()} loading={telegram.isFetching}>Reintentar</Button>
+            </div>
+          ) : linked ? (
             <div>
               <div className={s.telegramStatus}>
                 <span className={s.statusDot} />
@@ -344,7 +363,7 @@ export default function SettingsPage() {
           )}
         </div>
 
-        <AssistantSettings linked={telegramStatus?.linked === true} />
+        <AssistantSettings linked={linked} />
 
         {/* ── Password (only for LOCAL auth users) ── */}
         {!isOAuthUser && (

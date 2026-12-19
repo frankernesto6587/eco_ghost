@@ -1,4 +1,5 @@
 import { useState, useCallback } from 'react';
+import { isAxiosError, isCancel } from 'axios';
 import {
   Button,
   Modal,
@@ -266,7 +267,12 @@ export default function OrganizationPage() {
 
   const pairing = useMutation({
     mutationFn: () => organizationsService.generateTelegramPairing(orgId),
-    onError: () => message.error('Vincula tu Telegram en Ajustes y vuelve a intentarlo como propietario.'),
+    onError: (error) => {
+      if (isCancel(error)) return;
+      message.error(isAxiosError(error) && error.response?.status === 403
+        ? 'No se pudo autorizar el comando. Revisa tus permisos y el estado de Telegram en Ajustes.'
+        : 'No se pudo generar el comando de conexión. Vuelve a intentarlo.');
+    },
   });
   const pairingCode = pairing.data?.orgId === orgId ? pairing.data.code : undefined;
   const pairingCommand = pairingCode ? '/conectar ' + pairingCode : '';
@@ -592,7 +598,7 @@ export default function OrganizationPage() {
             )}
             <div className={css.helpContent}>
               <p className={css.helpStep}>
-                Vincula tu Telegram en Ajustes. Añade el bot
+                Añade el bot
                 {import.meta.env.VITE_TELEGRAM_BOT_USERNAME ? ` @${import.meta.env.VITE_TELEGRAM_BOT_USERNAME}` : ' de Eco'}
                 {' '}al grupo que administras. Envía el comando generado en el grupo o tema elegido.
               </p>

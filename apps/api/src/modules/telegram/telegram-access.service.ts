@@ -50,6 +50,11 @@ export class TelegramAccessService {
     return { chatId, threadId, telegramId, orgId, defaultAccountId, ...members[0] };
   }
 
+  async isLinked(telegramId: bigint): Promise<boolean> {
+    const user = await this.prisma.user.findUnique({ where: { telegramId }, select: { id: true } });
+    return user !== null;
+  }
+
   async linkPrivate(telegramId: bigint, code: string) {
     if (!/^[A-Za-z0-9_-]{32}$/.test(code)) return false;
     return this.prisma.$transaction(async (db) => {

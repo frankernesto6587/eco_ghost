@@ -67,6 +67,11 @@ const errors = [];
       });
       page.setDefaultTimeout(10000);
       const posts = [];
+      let delayLink;
+      const linkGate = new Promise((resolveLink) => {
+        delayLink = resolveLink;
+      });
+      let linkUnavailable = width === 390;
       const keyState = { ready: true, configured: false, active: false, version: null, updatedAt: null };
       const synthetic = 'sk-proj-' + 'ficticia'.repeat(5);
       let keyWrites = 0;
@@ -132,6 +137,10 @@ const errors = [];
         }
         if (denied && ['assistant/alerts', 'assistant/improvements', 'approvals', 'notifications'].includes(endpoint))
           return route.fulfill({ status: 403, json: { message: 'Retirado' } });
+        if (endpoint === 'users/telegram-link' && linkUnavailable) {
+          await linkGate;
+          return route.fulfill({ status: 503, json: { message: 'Error simulado' } });
+        }
         if (request.method() === 'GET') {
           const json =
             {
@@ -346,7 +355,29 @@ const errors = [];
       await page.getByText('1 por aprobar').waitFor();
       await page.goto('https://local.test/settings');
       const panel = page.getByRole('region', { name: 'Asistente de Telegram' });
+      const verifyNoLinkPrompt = async () => {
+        assert.equal(await page.getByText('Generar código de vinculación', { exact: true }).count(), 0);
+        assert.equal(await page.getByText('Falta vincular Telegram', { exact: true }).count(), 0);
+        assert.equal(await panel.getByText(/vincula Telegram/i).count(), 0);
+      };
+      if (linkUnavailable) {
+        await page
+          .getByText(/Comprobando el vínculo con Telegram/)
+          .first()
+          .waitFor();
+        await verifyNoLinkPrompt();
+        delayLink();
+        await page
+          .getByText(/No se pudo comprobar el vínculo con Telegram/)
+          .first()
+          .waitFor();
+        await verifyNoLinkPrompt();
+        linkUnavailable = false;
+        await page.getByRole('button', { name: 'Reintentar', exact: true }).first().click();
+      }
+      await page.getByText('Tu cuenta está vinculada a Telegram', { exact: true }).waitFor();
       await panel.getByText('Falta tu consentimiento').waitFor();
+      await verifyNoLinkPrompt();
       await panel.getByRole('checkbox', { name: /Autorizo que el asistente/ }).check();
       await panel.getByRole('button', { name: 'Añadir alias' }).click();
       await panel.getByLabel('Alias 1', { exact: true }).fill('gym');

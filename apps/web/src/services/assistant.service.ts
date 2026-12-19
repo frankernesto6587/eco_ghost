@@ -50,6 +50,11 @@ export interface AssistantSettingsData {
 }
 
 export const assistantService = {
+  async telegramLink(signal: AbortSignal): Promise<boolean> {
+    const { data } = await api.get<{ linked?: unknown }>('/users/telegram-link', { signal, timeout: 10_000 });
+    if (typeof data?.linked !== 'boolean') throw new Error('Estado de Telegram no disponible');
+    return data.linked;
+  },
   async settings(signal?: AbortSignal) {
     const { data } = await api.get<AssistantSettingsData>('/assistant/settings', { signal });
     return data;

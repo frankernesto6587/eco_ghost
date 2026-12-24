@@ -110,7 +110,7 @@ export class ApprovalsService {
         current.chatId <= 0n || current.threadId !== 0) throw new ForbiddenException();
     const matches = await this.prisma.transaction.findMany({
       where: {
-        ...PENDING_LIVE, ...visible, orgId, amount, type: 'EXPENSE',
+        ...PENDING_LIVE, ...visible, orgId, amount, type: 'EXPENSE', manualPending: false,
         account: { orgId, currency }, linkedTransactionId: null, linkedBy: null, debtId: null,
         OR: [{ categoryId: null }, { category: { isAdjustment: false } }],
       },
@@ -183,8 +183,16 @@ export class ApprovalsService {
     const rows = all.slice(0, limit);
     const names = await this.userNames(rows.flatMap((h) => [h.createdBy, h.reviewedBy]));
     const another = canApprove(actor.role) && await this.anotherReviewer(this.prisma, orgId, actor.userId);
+    // Una baja o pérdida de permisos no debe impedir el cierre del mes.
+    // Solo se permite descartar con motivo, nunca aprobar en lugar del autor.
+    const authors = review ? rows.flatMap(row =>
+      'manualPending' in row && row.manualPending && row.createdBy !== actor.userId ? [row.createdBy] : []) : [];
+    const active = new Set(authors.length ? (await this.prisma.orgMember.findMany({
+      where: { orgId, userId: { in: authors }, role: { in: ['OWNER', 'ADMIN'] } }, select: { userId: true },
+    })).map(m => m.userId) : []);
     const data = rows.map(row => 'transactionId' in row
-      ? correctionItem(row, names, actor, another) : this.toItem(row, names, actor, another));
+      ? correctionItem(row, names, actor, another)
+      : this.toItem(row, names, actor, another, review && !active.has(row.createdBy)));
     return { data, counts: await this.readCounts(orgId, actor, includeCorrections), nextCursor };
   }
 
@@ -355,6 +363,9 @@ export class ApprovalsService {
       const entry = await this.lockEntry(tx, orgId, actor, id, version);
       this.assertReviewer(entry);
       const { head } = entry;
+      if (head.manualPending && head.createdBy !== actor.userId) {
+        throw new ForbiddenException('Solo quien guardó este pendiente puede aprobarlo');
+      }
       if (head.aiAssisted && head.createdBy === actor.userId && await this.anotherReviewer(tx, orgId, actor.userId)) {
         throw new ForbiddenException('Otro propietario o administrador debe aprobar tu solicitud de IA');
       }
@@ -366,6 +377,7 @@ export class ApprovalsService {
         where: { orgId, id: { in: entry.legIds } },
         data: {
           status: 'APPROVED', reviewedBy: actor.userId, reviewedAt: new Date(), rejectionReason: null,
+          manualPending: false,
           correctionRequested: false, version: { increment: 1 },
         },
       });
@@ -383,7 +395,8 @@ export class ApprovalsService {
         data: {
           action: 'APPROVE', entity: 'Transaction', entityId: head.id,
           changes: edited ? ({ before, after: afterSnapshot } as Prisma.InputJsonValue) : undefined,
-          metadata: { version: head.version, aiOperationId: head.aiOperationId, channel: actor.telegramId ? 'telegram' : 'api' },
+          metadata: { version: head.version, aiOperationId: head.aiOperationId, channel: actor.telegramId ? 'telegram' : 'api',
+            ...(head.manualPending && { manualPending: true }) },
           userId: actor.userId, orgId,
         },
       });
@@ -406,6 +419,13 @@ export class ApprovalsService {
     const { after, names } = await this.prisma.$transaction(async (tx) => {
       const entry = await this.lockEntry(tx, orgId, actor, id, version);
       this.assertReviewer(entry);
+      if (entry.head.manualPending && entry.head.createdBy !== actor.userId) {
+        const [author] = await tx.$queryRaw<{ role: Actor['role'] }[]>`SELECT role FROM org_members
+          WHERE "orgId" = ${orgId} AND "userId" = ${entry.head.createdBy} FOR SHARE`;
+        if (correctionRequested || (author && canApprove(author.role))) {
+          throw new ForbiddenException('El autor gestiona este pendiente');
+        }
+      }
       await tx.transaction.updateMany({
         where: { orgId, id: { in: entry.legIds } },
         data: {
@@ -430,7 +450,7 @@ export class ApprovalsService {
       return { after, names: await this.userNames([after.createdBy, actor.userId], tx) };
     });
 
-    if (!after.aiAssisted && await canAnnounceDebt(this.prisma, orgId, after.debt)) {
+    if (!after.aiAssisted && !after.manualPending && await canAnnounceDebt(this.prisma, orgId, after.debt)) {
       const title = correctionRequested ? 'Corrección solicitada' : 'Rechazado';
       const fmt = (n: number) => (n / 100).toFixed(2);
       this.telegram.notify(orgId, `❌ *${title}* por ${names.get(actor.userId) ?? '?'}\n📋 ${after.description} — ${fmt(after.amount)} ${after.account.currency}\n👤 Lo anotó: ${names.get(after.createdBy) ?? '?'}\n⚠️ Motivo: ${reason}`);
@@ -456,13 +476,16 @@ export class ApprovalsService {
       this.assertAuthorCanChange(entry, actor);
       const { head, member } = entry;
       const wasRejected = head.status === 'REJECTED';
+      if (head.manualPending && !canApprove(member.role)) {
+        throw new ForbiddenException('Ya no puedes modificar el pendiente. Puedes retirarlo desde Mis envíos.');
+      }
       if (mustBeRejected && !wasRejected) throw new ConflictException('Solo se reenvían solicitudes rechazadas');
       const before = snapshot(head, head.linkedTransaction ?? undefined);
       const current = await this.prepareReview(tx, entry, edits);
       const legs = [{ currency: current.account.currency, amount: current.amount }];
       if (current.linkedTransaction) legs.push({ currency: current.linkedTransaction.account.currency, amount: current.linkedTransaction.amount });
-      // La marca de IA procede de la fila bloqueada, nunca del DTO, cliente ni rol actual.
-      const status = decideStatus(member, legs, head.aiAssisted);
+      // Ambas marcas proceden de la fila bloqueada. Una edición o reenvío conserva la espera.
+      const status = decideStatus(member, legs, head.aiAssisted, head.manualPending);
       await tx.transaction.updateMany({
         where: { orgId, id: { in: entry.legIds } },
         data: {
@@ -490,7 +513,7 @@ export class ApprovalsService {
       return { after, item, wasRejected };
     });
 
-    if (!result.after.aiAssisted && result.after.status === 'PENDING' && result.wasRejected &&
+    if (!result.after.aiAssisted && !result.after.manualPending && result.after.status === 'PENDING' && result.wasRejected &&
         await canAnnounceDebt(this.prisma, orgId, result.after.debt)) {
       this.telegram.notifyPending(orgId, actor.userId, result.after);
     }
@@ -535,10 +558,11 @@ export class ApprovalsService {
     const inc = head.linkedTransaction;
     if (pair ? (!inc || inc.id !== pair.inc.id || inc.orgId !== orgId || inc.deletedAt || inc.type !== head.type ||
         inc.status !== head.status || inc.createdBy !== head.createdBy || inc.aiAssisted !== head.aiAssisted ||
-        inc.version !== head.version || inc.linkedTransactionId || inc.debtId || head.debtId || inc.id === head.id) : !!inc) {
+        inc.manualPending !== head.manualPending || inc.version !== head.version ||
+        inc.linkedTransactionId || inc.debtId || head.debtId || inc.id === head.id) : !!inc) {
       throw new ConflictException('Transferencia inconsistente');
     }
-    if ((head.aiAssisted || version !== undefined) && version !== head.version) {
+    if ((head.aiAssisted || head.manualPending || version !== undefined) && version !== head.version) {
       throw new ConflictException('Versión desactualizada. Vuelve a revisar los datos antes de continuar.');
     }
     if (actor.chatId !== undefined || actor.threadId !== undefined) {
@@ -652,7 +676,7 @@ export class ApprovalsService {
     return new Map(users.map((u) => [u.id, u.name]));
   }
 
-  private toItem(h: Head, names: Map<string, string>, actor: Actor, another: boolean) {
+  private toItem(h: Head, names: Map<string, string>, actor: Actor, another: boolean, authorUnavailable = false) {
     const debt = h.debt;
     return {
       id: h.id,
@@ -662,7 +686,11 @@ export class ApprovalsService {
       version: h.version,
       correctionRequested: h.correctionRequested,
       calendarDate: dayKey(h.date),
-      canApprove: h.status === 'PENDING' && canApprove(actor.role) && !(h.aiAssisted && h.createdBy === actor.userId && another),
+      manualPending: h.manualPending,
+      canDismiss: h.manualPending && h.status === 'PENDING' && authorUnavailable &&
+        canApprove(actor.role) && h.createdBy !== actor.userId,
+      canApprove: h.status === 'PENDING' && canApprove(actor.role) &&
+        (!h.manualPending || h.createdBy === actor.userId) && !(h.aiAssisted && h.createdBy === actor.userId && another),
       date: h.date,
       description: h.description,
       notes: h.notes,

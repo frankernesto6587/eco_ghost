@@ -10,6 +10,8 @@ El cliente nativo ya tenía Aprobaciones con revisión individual y por selecci�
 
 ## Pendientes al reanudar
 
+Incorporar [pendientes manuales](../pendientes-manuales.md) en altas de transacciones de propietarios y administradores. Respetar la autoría, la versión y los campos `manualPending`, `canApprove` y `canDismiss`. Desactivar las acciones directas y masivas de edición, borrado y restauración para esos pendientes. Las deudas y sus pagos quedan fuera.
+
 1. Comparar los contratos vigentes de la API con `Api.kt`, `ApprovalsRepository.kt` y `ApprovalsScreen.kt`. Probar que un cambio de sesión, organización o rol impida reintentar envíos con otra identidad y quite de pantalla los avisos y formularios anteriores. Marcar leídos solo los identificadores visibles.
 2. Revisar la paridad de Aprobaciones con la web. Probar cambios simultáneos entre Telegram y ambos clientes, solicitudes desactualizadas, doble toque, motivos de rechazo, corrección sin cambios, lotes parciales, transferencias, cambios de divisa, préstamos y pagos. Verificar que todo envío de IA permanece pendiente hasta la aprobación manual.
 3. Incorporar los ajustes que se administran desde la web. Incluir vinculación, modos normal y dedicado por tema, consentimiento vigente, chat directo personal para una sola organización incluso sin grupos, modelos y límites para propietarios, preferencias, alias, alertas privadas, informes, métricas y propuestas de mejora. Reutilizar contratos y permisos del servidor. Nunca almacenar claves de proveedores en el cliente.

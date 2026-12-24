@@ -250,7 +250,10 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
   };
 
   const approve = useMutation({
-    mutationFn: ({ item, edits }: { item: ApprovalItem; edits?: ApprovalEdits }) => approvalsService.approve(item, edits),
+    mutationFn: ({ item, edits }: { item: ApprovalItem; edits?: ApprovalEdits }) => {
+      assertRecipient(orgId, userId);
+      return approvalsService.approve(item, edits);
+    },
     onSuccess: (r) => {
       setEditing(null);
       done(r.originalSnapshot ? 'Aprobado con correcciones' : 'Aprobado');
@@ -266,7 +269,10 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
     onError: failed,
   });
   const batch = useMutation({
-    mutationFn: (submitted: ApprovalItem[]) => approvalsService.approveBatch(submitted),
+    mutationFn: (submitted: ApprovalItem[]) => {
+      assertRecipient(orgId, userId);
+      return approvalsService.approveBatch(submitted);
+    },
     onSuccess: (result, submitted) => {
       const failures = batchErrors(submitted, result);
       setErrors(failures);
@@ -291,15 +297,22 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
     onError: failed,
   });
   const authorEdit = useMutation({
-    mutationFn: ({ item, edits }: { item: ApprovalItem; edits: ApprovalEdits }) => approvalsService.edit(item, edits),
+    mutationFn: ({ item, edits }: { item: ApprovalItem; edits: ApprovalEdits }) => {
+      assertRecipient(orgId, userId);
+      return approvalsService.edit(item, edits);
+    },
     onSuccess: (r) => {
       setEditing(null);
-      done(r.status === 'APPROVED' ? 'Guardado y aprobado' : 'Enviado otra vez a revisión');
+      done(r.manualPending ? 'Cambios guardados. Sigue pendiente de tu aprobación.' :
+        r.status === 'APPROVED' ? 'Guardado y aprobado' : 'Enviado otra vez a revisión');
     },
     onError: failed,
   });
   const resubmit = useMutation({
-    mutationFn: approvalsService.resubmit,
+    mutationFn: (item: ApprovalItem) => {
+      assertRecipient(orgId, userId);
+      return approvalsService.resubmit(item);
+    },
     onSuccess: (r) => done(r.status === 'APPROVED' ? 'Reenviado y aprobado' : 'Reenviado a revisión'),
     onError: failed,
   });
@@ -371,7 +384,7 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
   const openItem = editing?.item ?? rejecting ?? withdrawing;
   const stale = !!openItem && !items.some((i) => i.id === openItem.id && i.version === openItem.version &&
     i.status === openItem.status && i.correction?.transactionId === openItem.correction?.transactionId &&
-    (scope !== 'review' || canDecide(i) || (rejecting && canRejectCorrection(i))));
+    (scope !== 'review' || canDecide(i) || (rejecting && (canRejectCorrection(i) || i.canDismiss))));
   useEffect(() => {
     if (busy || listQuery.isLoading) return;
     if (stale || (selected.length > 0 && !validSelection) || listQuery.isError) {
@@ -476,7 +489,8 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
                   <Tag>{KIND_LABEL[item.kind]}</Tag>
                   {item.correction && <span className={css.correction}>Corrección</span>}
                   <Tag style={{ background: rejected ? 'var(--eco-surface3)' : 'var(--eco-surface2)' }}>
-                    {item.correction?.stale ? 'Desactualizada' : item.correctionRequested ? 'Corrección solicitada' : rejected ? 'Rechazado' : 'Por aprobar'}
+                    {item.correction?.stale ? 'Desactualizada' : item.correctionRequested ? 'Corrección solicitada' :
+                      rejected ? 'Rechazado' : item.manualPending ? 'Pendiente manual' : 'Por aprobar'}
                   </Tag>
                   {item.aiAssisted && <Tag>Asistente IA</Tag>}
                   <span className={css.desc}>{item.description}</span>
@@ -522,6 +536,23 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
                     ) : item.status === 'PENDING' && (
                       <Button danger disabled={busy} onClick={() => setWithdrawing(item)}>Retirar corrección</Button>
                     )
+                  ) : item.manualPending && item.author.id !== userId ? (
+                    item.canDismiss ? (
+                      <>
+                        <span className={css.comment}>El autor ya no tiene permiso para aprobar.</span>
+                        <Button danger disabled={deciding} onClick={() => openReason(item, false)}>Rechazar</Button>
+                      </>
+                    ) : <span className={css.comment}>Solo puede aprobarlo quien lo guardó.</span>
+                  ) : item.manualPending && !rejected ? (
+                    <>
+                      {canDecide(item) && (
+                        <Button type="primary" disabled={deciding} onClick={() => approve.mutate({ item })}>Aprobar</Button>
+                      )}
+                      {canApprove && (
+                        <Button disabled={deciding} onClick={() => openEdit(item, 'author')}>Editar</Button>
+                      )}
+                      <Button danger disabled={deciding} onClick={() => setWithdrawing(item)}>Retirar</Button>
+                    </>
                   ) : scope === 'review' && !canDecide(item) ? (
                     <span className={css.comment}>Se necesita la revisión de otra persona con permiso para aprobar.</span>
                   ) : scope === 'review' ? (
@@ -537,10 +568,12 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
                     </>
                   ) : (
                     <>
-                      <Button type={rejected ? 'primary' : 'default'} disabled={busy} onClick={() => openEdit(item, 'author')}>
-                        {rejected ? 'Corregir y reenviar' : 'Editar'}
-                      </Button>
-                      {rejected && <Button disabled={busy} onClick={() => resubmit.mutate(item)}>Reenviar igual</Button>}
+                      {(!item.manualPending || canApprove) && <>
+                        <Button type={rejected ? 'primary' : 'default'} disabled={busy} onClick={() => openEdit(item, 'author')}>
+                          {rejected ? 'Corregir y reenviar' : 'Editar'}
+                        </Button>
+                        {rejected && <Button disabled={busy} onClick={() => resubmit.mutate(item)}>Reenviar igual</Button>}
+                      </>}
                       <Button danger type="text" disabled={busy} onClick={() => setWithdrawing(item)}>
                         Retirar
                       </Button>
@@ -651,6 +684,9 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
           <Form.Item name="notes" label="Notas">
             <Input.TextArea rows={2} />
           </Form.Item>
+          {editingItem?.manualPending && (
+            <div className={css.comment}>Al guardar, seguirá pendiente hasta que la apruebes.</div>
+          )}
           {editing?.mode === 'approve' && (
             <div style={{ color: 'var(--eco-fg3)', fontSize: 12 }}>
               Se guarda lo que envió {editingItem?.author.name ?? 'el autor'} y se le avisa de las correcciones.
@@ -672,8 +708,9 @@ function Inbox({ orgId, userId, canApprove, role, onDenied }: {
         destroyOnClose
       >
         <p style={{ color: 'var(--eco-fg3)' }}>
-          {rejecting?.author.name ?? 'El autor'} verá el motivo{rejecting?.correction ?
-            '. El movimiento original no se modificará.' : ' y podrá corregirlo y reenviarlo.'}
+          {rejecting?.manualPending ? 'Este pendiente se descartará sin modificar los saldos. Indica el motivo.' :
+            <>{rejecting?.author.name ?? 'El autor'} verá el motivo{rejecting?.correction ?
+              '. El movimiento original no se modificará.' : ' y podrá corregirlo y reenviarlo.'}</>}
         </p>
         <Input.TextArea
           autoFocus

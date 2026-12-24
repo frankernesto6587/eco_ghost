@@ -73,7 +73,7 @@ export const transactionsService = {
     return data;
   },
 
-  async create(payload: CreateTransactionDto): Promise<Transaction> {
+  async create(payload: CreateTransactionDto & { deferApproval?: true }): Promise<Transaction> {
     const { data } = await api.post('/transactions', payload);
     return data;
   },

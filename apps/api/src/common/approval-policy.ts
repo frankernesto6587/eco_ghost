@@ -29,9 +29,9 @@ export function authorizedTelegramRoute(telegramId: bigint | Prisma.Sql) {
 
 type Member = { role: Role; autoApprove: boolean; autoApproveLimits: Prisma.JsonValue | null };
 
-export function decideStatus(member: Member, legs: Leg[], aiAssisted = false): TransactionStatus {
+export function decideStatus(member: Member, legs: Leg[], aiAssisted = false, manualPending = false): TransactionStatus {
   // La procedencia de la propuesta sobrevive a cualquier cambio de canal, rol o tope.
-  if (aiAssisted) return TransactionStatus.PENDING;
+  if (aiAssisted || manualPending) return TransactionStatus.PENDING;
   if (canApprove(member.role)) return TransactionStatus.APPROVED;
   if (member.role !== Role.ACCOUNTANT || !member.autoApprove) return TransactionStatus.PENDING;
 
@@ -60,7 +60,11 @@ export async function decideStatusFor(
   userId: string,
   legs: Leg[],
   origin?: TelegramOrigin,
+  deferApproval = false,
 ): Promise<TransactionStatus> {
+  if (typeof deferApproval !== 'boolean' || (deferApproval && origin)) {
+    throw new BadRequestException('Opción de aprobación no válida para este origen');
+  }
   if (origin && (origin.source !== 'telegram' || typeof origin.telegramId !== 'bigint' ||
       (origin.aiOperationId !== undefined && !origin.aiOperationId?.trim()) ||
       (!origin.aiOperationId && !origin.telegramExpenseId?.trim()) ||
@@ -68,6 +72,9 @@ export async function decideStatusFor(
     throw new BadRequestException('Origen de la operación no válido');
   }
   const member = await lockWriter(db, orgId, userId, origin?.telegramId);
+  if (deferApproval && !canApprove(member.role)) {
+    throw new ForbiddenException('Solo un propietario o administrador puede aplazar la aprobación');
+  }
   if (origin?.aiOperationId) {
     if (!origin.consentScope) throw new ForbiddenException('Consentimiento de IA requerido');
     // Solo SENDING refleja una confirmación explícita. Al repetir un envío, el
@@ -97,7 +104,7 @@ export async function decideStatusFor(
       throw new ConflictException('La moneda de la cuenta ha cambiado. Revisa el borrador antes de enviarlo.');
     }
   }
-  return decideStatus(member, legs, origin?.aiOperationId !== undefined);
+  return decideStatus(member, legs, origin?.aiOperationId !== undefined, deferApproval);
 }
 
 export function statusFields(status: TransactionStatus, userId: string) {
@@ -133,6 +140,7 @@ export async function recordSubmission(db: Prisma.TransactionClient, entry: Tran
       action: 'CREATE', entity: 'Transaction', entityId: entry.id, userId: entry.createdBy, orgId: entry.orgId,
       metadata: {
         type: entry.type, status: entry.status, source: entry.source, aiOperationId: entry.aiOperationId,
+        ...(entry.manualPending && { manualPending: true }),
         telegramExpenseId: entry.telegramExpenseId, debtId: entry.debtId, linkedTransactionId: entry.linkedTransactionId,
       },
     },

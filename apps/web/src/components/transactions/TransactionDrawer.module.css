@@ -25,6 +25,20 @@
 .footer { justify-content: flex-end; padding-block: 6px calc(6px + var(--safe-area-bottom)); }
 .footer :global(.ant-btn) { min-height: 42px; }
 .footer :global(.ant-btn-icon) { display: flex; }
+.defer :global(.ant-checkbox-wrapper) {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  width: 100%;
+  font-weight: 550;
+}
+.defer p {
+  margin: 0 0 8px;
+  padding-inline-start: 24px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--eco-fg2);
+}
 .reviewDialog { overflow-wrap: anywhere; }
 .reviewDialog p { margin-block: 6px 14px; font-size: 13px; color: var(--eco-fg2); }
 .reviewFooter :global(.ant-btn) { padding-inline: 11px; }
@@ -73,6 +87,8 @@
   .split { grid-template-columns: minmax(0, 1fr) 140px; }
   .split :global(.ant-picker) { min-height: 46px; }
   .footer :global(.ant-btn) { flex: 1; padding-inline: 8px; }
+  .createFooter { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .createFooter :global(.ant-btn) { min-height: 44px; }
   .reviewFooter { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
   .reviewFooter .review { grid-row: 2; grid-column: 1 / -1; }
   .reviewFooter :global(.ant-btn), .reviewDialog :global(.ant-modal-footer .ant-btn) { min-height: 44px; }

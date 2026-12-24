@@ -11,6 +11,12 @@ const mn = (amount: number) => ({ currency: 'MN', amount });
 const usd = (amount: number) => ({ currency: 'USD', amount });
 
 describe('decideStatus', () => {
+  it.each([Role.OWNER, Role.ADMIN])('el aplazamiento de %s tiene prioridad sobre la aprobación por rol', (role) => {
+    expect(decideStatus(member(role, true), [mn(1)], false, true)).toBe('PENDING');
+    expect(decideStatus(member(role), [mn(400), usd(1)], false, true)).toBe('PENDING');
+    expect(decideStatus(member(role), [mn(400), usd(1)])).toBe('APPROVED');
+  });
+
   it.each([Role.OWNER, Role.ADMIN, Role.ACCOUNTANT])('IA siempre espera aprobación manual para %s', (role) => {
     expect(decideStatus(member(role, true), [mn(1)], true)).toBe('PENDING');
     expect(decideStatus(member(role, true, { MN: 1000, USD: 200 }), [mn(900), usd(100)], true)).toBe('PENDING');

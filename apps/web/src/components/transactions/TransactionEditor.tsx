@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { App, Button, Checkbox, DatePicker, Drawer, Form, Input, Modal, Select, TreeSelect } from 'antd';
-import { isAxiosError, isCancel } from 'axios';
+import { CanceledError, isAxiosError, isCancel } from 'axios';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs, { type Dayjs } from 'dayjs';
 import type { DashboardTransaction } from '@ecoghost/shared';
@@ -19,6 +19,7 @@ import { correctionTarget, transactionChanges } from '@/lib/approvals';
 import { AmountField } from '@/components/common/CalculationInput';
 import { invalidateMoneyQueries } from '@/lib/invalidateMoney';
 import { editedDate, isPair, legs, movementDay, typeOptions } from '@/lib/movements';
+import { DeferApproval } from './DeferApproval';
 import { ExchangeRateHint } from './ExchangeRateHint';
 import { TransactionAmountField } from './TransactionAmountField';
 import css from './TransactionDrawer.module.css';
@@ -60,13 +61,14 @@ export function TransactionEditor({ tx, onClose }: { tx?: DashboardTransaction; 
   const { message } = App.useApp();
   const orgId = useAuthStore((state) => state.currentOrg?.id);
   const userId = useAuthStore((state) => state.user?.id);
-  const { canEditTx } = usePermissions();
+  const { canEditTx, canApprove, role } = usePermissions();
   const target = canEditTx && orgId && userId ? correctionTarget(tx) : undefined;
   const [proposal, setProposal] = useState<ApprovalEdits>();
   const submitting = useRef(false);
   const queryClient = useQueryClient();
   const [form] = Form.useForm<Values>();
   const [another, setAnother] = useState(false);
+  const [deferApproval, setDeferApproval] = useState(false);
   const type = Form.useWatch('type', form) ?? tx?.type ?? 'EXPENSE';
   const accountId = Form.useWatch('accountId', form);
   const toAccountId = Form.useWatch('toAccountId', form);
@@ -82,19 +84,28 @@ export function TransactionEditor({ tx, onClose }: { tx?: DashboardTransaction; 
   const options = accounts.map((a) => ({ value: a.id, label: `${a.name} (${a.currency})`, currency: a.currency }));
 
   const save = useMutation({
-    mutationFn: (v: Values) => {
+    mutationFn: (v: Values & { deferApproval: boolean }) => {
+      if (!orgId || !userId || useAuthStore.getState().currentOrg?.role !== role ||
+          (v.deferApproval && (!canApprove || tx))) throw new CanceledError('Revisa la sesión y los permisos');
+      assertRecipient(orgId, userId);
       const dto = transactionDto(v, tx);
-      return tx ? transactionsService.update(legs(tx).origin.id, dto) : transactionsService.create(dto);
+      if (tx) return transactionsService.update(legs(tx).origin.id, dto);
+      return transactionsService.create(v.deferApproval ? { ...dto, deferApproval: true } : dto);
     },
     onSuccess: (saved, values) => {
       message.success(saved.status === 'PENDING' ? 'Pendiente de aprobación' : tx ? 'Transacción actualizada' : 'Transacción creada');
       invalidateMoneyQueries(queryClient);
       if (!tx && another) {
+        setDeferApproval(false);
         form.resetFields();
         form.setFieldsValue({ type: values.type, date: dayjs(), accountId: values.accountId });
       } else onClose();
     },
-    onError: () => message.error(tx ? 'No se pudo actualizar la transacción' : 'No se pudo crear la transacción'),
+    onError: (error) => {
+      if (isCancel(error)) return;
+      message.error(tx ? 'No se pudo actualizar la transacción' : 'No se pudo crear la transacción');
+    },
+    onSettled: () => { submitting.current = false; },
   });
 
   const propose = useMutation({
@@ -126,6 +137,7 @@ export function TransactionEditor({ tx, onClose }: { tx?: DashboardTransaction; 
   });
 
   const busy = save.isPending || propose.isPending;
+  const saveLabel = tx ? 'Guardar cambios' : deferApproval ? 'Guardar pendiente' : 'Crear transacción';
   const review = async () => {
     if (!tx || !target || busy || proposal) return;
     const v = await form.validateFields().catch(() => undefined);
@@ -140,22 +152,28 @@ export function TransactionEditor({ tx, onClose }: { tx?: DashboardTransaction; 
 
   return (
     <Drawer
-      open onClose={() => { if (!proposal) onClose(); }} title={tx ? 'Editar transacción' : 'Nueva transacción'}
+      open onClose={() => { if (!proposal && !submitting.current) onClose(); }} title={tx ? 'Editar transacción' : 'Nueva transacción'}
       placement={mobile ? 'bottom' : 'right'} width={480} height="95dvh"
       footer={(
-        <div className={`${css.footer} ${target ? css.reviewFooter : ''}`}>
-          <Button disabled={busy || !!proposal} onClick={onClose}>Cancelar</Button>
-          {target && <Button className={css.review} disabled={busy || !!proposal} onClick={review}>Enviar a revisión</Button>}
-          <Button type="primary" loading={save.isPending} disabled={!!proposal} onClick={() => form.submit()}>
-            {tx ? 'Guardar cambios' : 'Crear transacción'}
-          </Button>
-        </div>
+        <>
+          {!tx && canApprove && (
+            <DeferApproval checked={deferApproval} onChange={setDeferApproval} disabled={busy} />
+          )}
+          <div className={`${css.footer} ${target ? css.reviewFooter : !tx ? css.createFooter : ''}`}>
+            <Button disabled={busy || !!proposal} onClick={onClose}>Cancelar</Button>
+            {target && <Button className={css.review} disabled={busy || !!proposal} onClick={review}>Enviar a revisión</Button>}
+            <Button type="primary" aria-label={saveLabel} aria-busy={save.isPending}
+              loading={save.isPending} disabled={!!proposal} onClick={() => form.submit()}>
+              {saveLabel}
+            </Button>
+          </div>
+        </>
       )}
     >
       {!tx && (
         <div className={css.tabs} role="group" aria-label="Tipo de transacción">
           {typeOptions.map(({ value, label }) => (
-            <button key={value} type="button" aria-pressed={type === value}
+            <button key={value} type="button" aria-pressed={type === value} disabled={busy}
               onClick={() => {
                 if (value === type) return;
                 form.setFieldsValue({ type: value, categoryId: undefined, toAccountId: undefined, toAmount: undefined });
@@ -166,7 +184,11 @@ export function TransactionEditor({ tx, onClose }: { tx?: DashboardTransaction; 
         </div>
       )}
       <Form form={form} layout="vertical" requiredMark={false} initialValues={initialValues(tx)}
-        onFinish={(values) => { if (!busy && !proposal) save.mutate(values); }} disabled={busy || !!proposal}>
+        onFinish={(values) => {
+          if (busy || submitting.current || proposal) return;
+          submitting.current = true;
+          save.mutate({ ...values, deferApproval });
+        }} disabled={busy || !!proposal}>
         <Form.Item name="type" hidden><Input /></Form.Item>
         <div className={css.split}>
           <TransactionAmountField label={currency ? `Importe (${currency})` : 'Importe'} />

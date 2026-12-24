@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsDateString,
   IsEnum,
   IsInt,
@@ -9,6 +11,7 @@ import {
   Min,
   Max,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 import { TransactionType } from '@prisma/client';
 
@@ -74,4 +77,13 @@ export class CreateTransactionDto {
   @IsArray()
   @IsString({ each: true })
   tagIds?: string[];
+}
+
+/** Exclusivo del alta HTTP. La edición y los canales de Telegram usan sus DTO originales. */
+export class NewTransactionDto extends CreateTransactionDto {
+  @ApiPropertyOptional({ description: 'Aplazar la aprobación hasta que el autor la confirme', default: false })
+  @ValidateIf((_dto, value) => value !== undefined)
+  @Transform(({ obj }) => obj.deferApproval)
+  @IsBoolean()
+  deferApproval?: boolean;
 }

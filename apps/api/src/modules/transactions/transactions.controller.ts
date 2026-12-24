@@ -13,7 +13,7 @@ import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { TransactionsService } from './transactions.service';
 import {
-  CreateTransactionDto,
+  NewTransactionDto,
   UpdateTransactionDto,
   TransactionQueryDto,
   DeleteTransactionDto,
@@ -35,9 +35,10 @@ export class TransactionsController {
   create(
     @OrgId() orgId: string,
     @CurrentUser('id') userId: string,
-    @Body() dto: CreateTransactionDto,
+    @Body() dto: NewTransactionDto,
   ) {
-    return this.transactionsService.create(orgId, userId, dto);
+    const { deferApproval, ...movement } = dto;
+    return this.transactionsService.create(orgId, userId, movement, undefined, deferApproval);
   }
 
   @Get()

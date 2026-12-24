@@ -44,7 +44,7 @@ export default function TransactionDrawer({ value, onClose }: { value: Transacti
       placement={mobile ? 'bottom' : 'right'} width={440} height="85dvh"
       footer={reviewOnly ? canWrite && (
         <Link to={tx.status === 'REJECTED' ? '/approvals?scope=mine' : '/approvals'} onClick={onClose}>
-          Gestionar en Aprobaciones
+          {tx.manualPending ? 'Ver en Aprobaciones' : 'Gestionar en Aprobaciones'}
         </Link>
       ) : canEditTx && (
         <div className={css.footer}>
@@ -61,6 +61,7 @@ export default function TransactionDrawer({ value, onClose }: { value: Transacti
         </div>
         <h2>{tx.description}</h2>
         {tx.aiAssisted && <div className={css.dimmed}>Asistente IA · Telegram</div>}
+        {tx.manualPending && <div className={css.dimmed}>Solo puede aprobarla quien la guardó.</div>}
         <div className={css.amount}><MovementAmounts tx={tx} /></div>
         {tx.status === 'PENDING' && <p>Este movimiento no cuenta en los saldos hasta que se apruebe.</p>}
         {tx.status === 'REJECTED' && <p>{tx.rejectionReason ?? 'Este movimiento no cuenta en los saldos.'}</p>}

@@ -55,8 +55,8 @@ export function transactionChanges(tx: DashboardTransaction, values: ApprovalEdi
   }, values, originalDay);
 }
 
-export function requiresApprovalScreen(tx: Pick<DashboardTransaction, 'aiAssisted' | 'status'>) {
-  return tx.aiAssisted && tx.status !== 'APPROVED';
+export function requiresApprovalScreen(tx: Pick<DashboardTransaction, 'aiAssisted' | 'manualPending' | 'status'>) {
+  return !!(tx.aiAssisted || tx.manualPending) && tx.status !== 'APPROVED';
 }
 
 export function canDecide(item: ApprovalItem) {
@@ -79,7 +79,7 @@ export interface DocumentProposal {
 
 /** Una vista antigua o ambigua del PDF nunca sustituye el texto de otra solicitud. */
 export function documentProposal(rows: unknown, item: ApprovalItem, now: number): DocumentProposal | undefined {
-  if (!Array.isArray(rows) || item.correction || item.kind !== 'EXPENSE' || !canDecide(item)) return;
+  if (!Array.isArray(rows) || item.manualPending || item.correction || item.kind !== 'EXPENSE' || !canDecide(item)) return;
   const matches = rows.filter((row): row is DocumentProposal => (
     row?.entryId === item.id && row.version === item.version &&
     typeof row.description === 'string' && !!row.description.trim() &&

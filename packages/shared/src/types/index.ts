@@ -169,6 +169,7 @@ export interface TransactionLeg {
 /** Datos comunes a los movimientos del panel y del historial. */
 export interface DashboardTransaction extends TransactionLeg {
   aiAssisted?: boolean;
+  manualPending?: boolean;
   correctionRequested?: boolean;
   /** Día contable de la operación en APP_TZ, independiente del navegador. */
   calendarDate?: string;
@@ -270,6 +271,10 @@ export interface BatchApprovalResult {
 
 /** Una entrada de la bandeja (un par o una deuda cuentan como una) — GET /approvals */
 export interface ApprovalItem extends ApprovalRef {
+  /** Pendiente voluntario que solo puede aprobar su autor. */
+  manualPending?: boolean;
+  /** Permite descartar un pendiente si su autor ya no tiene permiso para aprobar. */
+  canDismiss?: boolean;
   /** La solicitud usa su propio id y versión. El movimiento original sigue contabilizado. */
   correction?: { transactionId: string; baseVersion: number; stale: boolean; original: CorrectionValues };
   aiAssisted: boolean;

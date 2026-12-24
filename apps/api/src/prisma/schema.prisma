@@ -270,6 +270,8 @@ model Transaction {
   telegramExpenseId String? @unique
   version Int @default(1)
   correctionRequested Boolean @default(false)
+  /// El autor pospuso la aprobación al crear el movimiento. Se mantiene al editar o reenviar.
+  manualPending Boolean @default(false)
 
   /// Sin valor por defecto a proposito: cada sitio que crea movimientos tiene
   /// que decidir el estado (el compilador avisa si se olvida).

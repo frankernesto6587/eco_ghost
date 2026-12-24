@@ -110,11 +110,14 @@ export class TransactionsService {
     await this.prepare(this.prisma, orgId, dto, false);
   }
 
-  async create(orgId: string, userId: string, dto: CreateTransactionDto, origin?: TelegramOrigin) {
+  async create(orgId: string, userId: string, dto: CreateTransactionDto, origin?: TelegramOrigin, deferApproval = false) {
+    if (deferApproval && dto?.debtId != null) {
+      throw new BadRequestException('Esta opción no se aplica a deudas ni pagos');
+    }
     const tx = await this.prisma.$transaction(async (db) => {
       await lockLedger(db, orgId);
       const { date, legs } = await this.prepare(db, orgId, dto, true);
-      const status = await decideStatusFor(db, orgId, userId, legs, origin);
+      const status = await decideStatusFor(db, orgId, userId, legs, origin, deferApproval);
       if (origin?.telegramExpenseId) {
         // Desvincular el grupo borra estos borradores. Debe serializarse con el alta.
         const [draft] = await db.$queryRaw<{ id: string }[]>`
@@ -128,6 +131,7 @@ export class TransactionsService {
       }
       const shared = {
         ...statusFields(status, userId),
+        manualPending: deferApproval,
         date, description: dto.description, type: dto.type, notes: dto.notes, projectId: dto.projectId,
         orgId, createdBy: userId,
         ...(dto.tagIds?.length && { tags: { create: [...new Set(dto.tagIds)].map((tagId) => ({ tagId })) } }),
@@ -148,7 +152,7 @@ export class TransactionsService {
     });
 
     // Telegram clásico edita su formulario. Para IA la transacción dejó un aviso persistente.
-    if (origin || !await canAnnounceDebt(this.prisma, orgId, tx.debt)) return tx;
+    if (origin || tx.manualPending || !await canAnnounceDebt(this.prisma, orgId, tx.debt)) return tx;
     if (tx.status !== TransactionStatus.APPROVED) {
       this.telegram.notifyPending(orgId, userId, tx);
       return tx;
@@ -384,6 +388,9 @@ export class TransactionsService {
     }
     if (rows.some((r) => r.aiAssisted && r.status !== 'APPROVED')) {
       throw new ConflictException('Gestiona las solicitudes de IA pendientes o rechazadas desde Aprobaciones');
+    }
+    if (rows.some((r) => r.manualPending)) {
+      throw new ConflictException('Gestiona este pendiente desde Aprobaciones');
     }
     if (member.role === Role.ACCOUNTANT && rows.some((r) => r.createdBy !== userId || r.status === 'APPROVED')) {
       throw new ForbiddenException('Solo puedes modificar tus propios movimientos sin aprobar');

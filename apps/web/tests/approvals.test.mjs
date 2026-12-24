@@ -161,6 +161,16 @@ test('una solicitud de IA solo se modifica desde Aprobaciones mientras está en 
   assert.ok(!requiresApprovalScreen({ ...a, aiAssisted: false }));
 });
 
+test('un pendiente manual se gestiona en Aprobaciones y respeta la autoría al seleccionar por lote', () => {
+  const pending = { ...a, manualPending: true, aiAssisted: false, canApprove: true };
+  assert.ok(requiresApprovalScreen(pending));
+  assert.ok(requiresApprovalScreen({ ...pending, status: 'REJECTED' }));
+  assert.ok(!requiresApprovalScreen({ ...pending, manualPending: false, status: 'APPROVED' }));
+  assert.ok(currentSelection([pending], [pending]));
+  assert.ok(!currentSelection([pending], [{ ...pending, canApprove: false, canDismiss: true }]));
+  assert.ok(!correctionTarget(pending));
+});
+
 test('el día contable manda sobre el reloj local y editar otros campos conserva la hora exacta registrada', () => {
   const tx = { date: '2026-10-21T02:00:00.000Z', calendarDate: '2026-10-20' };
   assert.equal(movementDay(tx).format('DD/MM/YYYY'), '20/10/2026');
